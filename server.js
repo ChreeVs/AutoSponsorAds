@@ -316,9 +316,12 @@ async function handleApi(req, res, url) {
       }
 
       const forceAll = url.searchParams.get("force") !== "false";
-      const isSync = Boolean(process.env.VERCEL || env.CLOUDFLARE_WORKERS) || url.searchParams.get("sync") === "true" || url.searchParams.get("wait") === "true";
+      const isSync = Boolean(process.env.VERCEL || env.CLOUDFLARE_WORKERS || typeof globalThis.WebSocketPair !== "undefined")
+        || url.searchParams.get("sync") === "true"
+        || url.searchParams.get("wait") === "true";
 
       if (isSync) {
+        await refreshPersistedTokens();
         const result = await engine.runAllDueAutomations("EXTERNAL_CRON", forceAll);
         const verbose = url.searchParams.get("verbose") === "true";
         if (verbose) {
@@ -331,7 +334,7 @@ async function handleApi(req, res, url) {
         }, req);
       }
 
-      // Default ASYNC execution: respond immediately (<10ms) so external crons (cron-job.org) NEVER timeout!
+      // Default ASYNC execution on long-lived Node servers so external crons never timeout
       json(res, 200, {
         ok: true,
         status: "RUNNING",
@@ -340,9 +343,11 @@ async function handleApi(req, res, url) {
       }, req);
 
       // Execute in background
-      engine.runAllDueAutomations("EXTERNAL_CRON", forceAll).catch(err => {
-        console.error("[CRON] Errore esecuzione asincrona:", err.message);
-      });
+      refreshPersistedTokens()
+        .then(() => engine.runAllDueAutomations("EXTERNAL_CRON", forceAll))
+        .catch(err => {
+          console.error("[CRON] Errore esecuzione asincrona:", err.message);
+        });
       return;
     }
 
@@ -1875,41 +1880,72 @@ function serveStatic(req, res, url) {
 let initPromise = null;
 let initializedDbUrl = null;
 
+function isServerlessRuntime() {
+  return Boolean(
+    env.CLOUDFLARE_WORKERS ||
+    (typeof process !== "undefined" && process.env && (process.env.VERCEL || process.env.CLOUDFLARE_WORKERS)) ||
+    typeof globalThis.WebSocketPair !== "undefined"
+  );
+}
+
+async function refreshPersistedTokens() {
+  try {
+    const settings = typeof db.getSettings === "function"
+      ? await db.getSettings(["META_ACCESS_TOKEN", "PUBBLIE_API_KEY"])
+      : {
+          META_ACCESS_TOKEN: await db.getSetting("META_ACCESS_TOKEN"),
+          PUBBLIE_API_KEY: await db.getSetting("PUBBLIE_API_KEY")
+        };
+
+    const savedToken = settings.META_ACCESS_TOKEN;
+    if (savedToken && metaService.isValidToken(savedToken)) {
+      if (metaService.token() !== savedToken.trim()) {
+        metaService.updateConfig({ META_ACCESS_TOKEN: savedToken });
+      }
+    }
+
+    const savedPubblieKey = settings.PUBBLIE_API_KEY;
+    if (savedPubblieKey && !savedPubblieKey.toLowerCase().includes("your_")) {
+      if (pubblieService.getApiKey() !== savedPubblieKey.trim()) {
+        pubblieService.setApiKey(savedPubblieKey);
+      }
+    }
+  } catch (err) {
+    console.warn("[Init] Errore rilettura token persistenti dal DB:", err.message);
+  }
+}
+
+function warmPubblieCacheInBackground() {
+  if (isServerlessRuntime() || !pubblieService.getApiKey()) return;
+  (async () => {
+    try {
+      const [projects, rawArchived] = await Promise.all([
+        pubblieService.listProjects().catch(() => []),
+        db.getSetting("archived_pubblie_projects")
+      ]);
+      let archivedIds = [];
+      try { archivedIds = rawArchived ? JSON.parse(rawArchived) : []; } catch {}
+      const active = projects.filter(p => !archivedIds.includes(p.id));
+      const now = new Date();
+      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+      const toDate = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      await Promise.all(active.map(p => pubblieService.listProjectPosts(p.id, { dateFrom: startOfToday, dateTo: toDate }).catch(() => [])));
+    } catch {}
+  })();
+}
+
 async function ensureInitialized() {
   const currentDbUrl = env.DATABASE_URL || "";
   if (!initPromise || (currentDbUrl && initializedDbUrl !== currentDbUrl && db.getDbType() !== "postgres")) {
     initializedDbUrl = currentDbUrl;
     initPromise = (async () => {
       await db.initDb(currentDbUrl);
-
-      const savedToken = await db.getSetting("META_ACCESS_TOKEN");
-      if (savedToken && metaService.isValidToken(savedToken)) {
-        metaService.updateConfig({ META_ACCESS_TOKEN: savedToken });
-        console.log("[Auth] Token Meta caricato dal database persistente");
-      }
-
-      const savedPubblieKey = await db.getSetting("PUBBLIE_API_KEY");
-      if (savedPubblieKey && !savedPubblieKey.toLowerCase().includes("your_")) {
-        pubblieService.setApiKey(savedPubblieKey);
-        console.log("[Pubblie] Chiave API Pubblie caricata dal database persistente");
-        // Pre-riscalda la cache dei progetti e dei dettagli post Pubblie in background
-        (async () => {
-          try {
-            const [projects, rawArchived] = await Promise.all([
-              pubblieService.listProjects().catch(() => []),
-              db.getSetting("archived_pubblie_projects")
-            ]);
-            let archivedIds = [];
-            try { archivedIds = rawArchived ? JSON.parse(rawArchived) : []; } catch {}
-            const active = projects.filter(p => !archivedIds.includes(p.id));
-            const now = new Date();
-            const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
-            const toDate = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
-            await Promise.all(active.map(p => pubblieService.listProjectPosts(p.id, { dateFrom: startOfToday, dateTo: toDate }).catch(() => [])));
-          } catch {}
-        })();
-      }
-    })();
+      await refreshPersistedTokens();
+    })().catch((err) => {
+      // Clear cached promise on failure so transient Neon cold starts do not permanently poison the isolate
+      initPromise = null;
+      throw err;
+    });
   }
   return initPromise;
 }
@@ -1920,12 +1956,12 @@ async function requestHandler(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
 
   if (url.pathname.startsWith("/auth/")) {
-    const handled = await handleOAuth(req, res, url);
+    const handled = await db.withConnection(() => handleOAuth(req, res, url));
     if (handled) return;
   }
 
   if (url.pathname.startsWith("/api/")) {
-    await handleApi(req, res, url);
+    await db.withConnection(() => handleApi(req, res, url));
     return;
   }
 
@@ -1935,6 +1971,7 @@ async function requestHandler(req, res) {
 async function start() {
   try {
     await ensureInitialized();
+    warmPubblieCacheInBackground();
 
     if (!process.env.VERCEL) {
       const server = http.createServer(requestHandler);
@@ -1969,7 +2006,38 @@ requestHandler.ensureInitialized = ensureInitialized;
 requestHandler.runScheduledCron = async function runScheduledCron(runtimeEnv) {
   if (runtimeEnv) injectRuntimeEnv(runtimeEnv);
   await ensureInitialized();
-  return engine.runAllDueAutomations("CLOUDFLARE_CRON", true);
+  return db.withConnection(async () => {
+    try {
+      await refreshPersistedTokens();
+      if (!metaService.token()) {
+        const msg = "META_ACCESS_TOKEN mancante o non valido durante il check automatico Cloudflare Cron.";
+        console.error(`[CLOUDFLARE_CRON] ${msg}`);
+        await db.recordLog({
+          automation_id: "",
+          automation_name: "Check Automatico Giornaliero",
+          trigger_type: "CLOUDFLARE_CRON",
+          posts_found: 0,
+          ads_created: 0,
+          errors_count: 1,
+          details: { error: msg }
+        }).catch(() => {});
+        return { skipped: true, reason: msg, executedCount: 0, totalActive: 0 };
+      }
+      return await engine.runAllDueAutomations("CLOUDFLARE_CRON", true);
+    } catch (err) {
+      console.error("[CLOUDFLARE_CRON] Errore globale:", err.message);
+      await db.recordLog({
+        automation_id: "",
+        automation_name: "Check Automatico Giornaliero",
+        trigger_type: "CLOUDFLARE_CRON",
+        posts_found: 0,
+        ads_created: 0,
+        errors_count: 1,
+        details: { error: err.message }
+      }).catch(() => {});
+      throw err;
+    }
+  });
 };
 
 module.exports = requestHandler;

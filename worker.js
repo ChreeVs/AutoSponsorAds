@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { Buffer } from "node:buffer";
 import requestHandler from "./server.js";
+import cronSchedule from "./cronSchedule.js";
 
 function toNodeReq(request, bodyBuffer, url) {
   const req = new EventEmitter();
@@ -124,23 +125,31 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    const romeHourStr = new Intl.DateTimeFormat("en-US", {
-      timeZone: "Europe/Rome",
-      hour: "2-digit",
-      hour12: false
-    }).format(new Date());
-    const romeHour = Number(romeHourStr) === 24 ? 0 : Number(romeHourStr);
-
-    if (event && event.cron === "0 16,17 * * *" && romeHour !== 18) {
-      console.log(`[Cloudflare Cron] Trigger ignorato: ora italiana attuale ${romeHour}:00 (esecuzione programmata alle 18:00)`);
+    const decision = cronSchedule.shouldRunCloudflareCron(event, Date.now());
+    if (!decision.shouldRun) {
+      console.log(`[Cloudflare Cron] ${decision.reason}`);
       return;
     }
+
+    console.log(`[Cloudflare Cron] Avvio controllo automatico: ${decision.reason}`);
 
     if (requestHandler.runScheduledCron) {
       const promise = requestHandler.runScheduledCron({
         ...env,
         CLOUDFLARE_WORKERS: "1"
+      }).then((res) => {
+        console.log("[Cloudflare Cron] Ciclo completato:", JSON.stringify({
+          executedCount: res?.executedCount || 0,
+          totalActive: res?.totalActive || 0,
+          skipped: Boolean(res?.skipped),
+          reason: res?.reason || null
+        }));
+        return res;
+      }).catch((err) => {
+        console.error("[Cloudflare Cron] Errore esecuzione schedulata:", err?.message || err);
+        throw err;
       });
+
       if (ctx && typeof ctx.waitUntil === "function") {
         ctx.waitUntil(promise);
       } else {

@@ -7,6 +7,7 @@ compatibility_flags = ["nodejs_compat"]
 directory = "."
 binding = "ASSETS"
 not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/auth/*"]
 
 [triggers]
 crons = ["0 16,17 * * *"]

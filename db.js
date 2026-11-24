@@ -51,16 +51,53 @@ function saveJsonStore() {
   }
 }
 
+let AsyncLocalStorageCtor = null;
+try {
+  AsyncLocalStorageCtor = require("node:async_hooks").AsyncLocalStorage;
+} catch {
+  try {
+    AsyncLocalStorageCtor = require("async_hooks").AsyncLocalStorage;
+  } catch {
+    AsyncLocalStorageCtor = null;
+  }
+}
+const pgSessionStorage = AsyncLocalStorageCtor ? new AsyncLocalStorageCtor() : null;
+
 function createCloudflarePgPool(connectionString, sslConfig) {
   const { Client } = require("pg");
+  const openClient = async () => {
+    const client = new Client({
+      connectionString,
+      ssl: sslConfig,
+      connectionTimeoutMillis: 10000
+    });
+    await client.connect();
+    return client;
+  };
+
   return {
+    isCloudflareScoped: true,
     async query(text, params) {
-      const client = new Client({
-        connectionString,
-        ssl: sslConfig,
-        connectionTimeoutMillis: 10000
-      });
-      await client.connect();
+      const store = pgSessionStorage ? pgSessionStorage.getStore() : null;
+      if (store && store.connectionString === connectionString) {
+        if (!store.clientPromise) {
+          store.clientPromise = openClient();
+        }
+        try {
+          const client = await store.clientPromise;
+          return await client.query(text, params);
+        } catch (err) {
+          // If the scoped connection dropped, reset it so subsequent queries can reconnect
+          const broken = store.clientPromise;
+          store.clientPromise = null;
+          if (broken) {
+            broken.then(c => c.end().catch(() => {})).catch(() => {});
+          }
+          throw err;
+        }
+      }
+
+      const client = await openClient();
       try {
         return await client.query(text, params);
       } finally {
@@ -68,8 +105,37 @@ function createCloudflarePgPool(connectionString, sslConfig) {
           await client.end();
         } catch {}
       }
-    }
+    },
+    connectionString
   };
+}
+
+async function withConnection(fn) {
+  if (!pgSessionStorage || dbType !== "postgres" || !pgPool || !pgPool.isCloudflareScoped) {
+    return fn();
+  }
+  const existing = pgSessionStorage.getStore();
+  if (existing && existing.connectionString === pgPool.connectionString) {
+    return fn();
+  }
+  const store = {
+    connectionString: pgPool.connectionString,
+    clientPromise: null
+  };
+  return pgSessionStorage.run(store, async () => {
+    try {
+      return await fn();
+    } finally {
+      if (store.clientPromise) {
+        const pending = store.clientPromise;
+        store.clientPromise = null;
+        try {
+          const client = await pending;
+          await client.end();
+        } catch {}
+      }
+    }
+  });
 }
 
 async function initDb(databaseUrl) {
@@ -621,6 +687,18 @@ async function isPostProcessed(postId) {
   return jsonState.processed_posts.some(p => p.post_id === postId);
 }
 
+async function getProcessedPostIds() {
+  if (dbType === "postgres") {
+    const res = await pgPool.query("SELECT post_id FROM processed_posts");
+    return new Set(res.rows.map(r => String(r.post_id)));
+  }
+  if (dbType === "sqlite") {
+    const stmt = sqliteDb.prepare("SELECT post_id FROM processed_posts");
+    return new Set(stmt.all().map(r => String(r.post_id)));
+  }
+  return new Set(jsonState.processed_posts.map(p => String(p.post_id)));
+}
+
 async function recordProcessedPost(data) {
   const now = new Date().toISOString();
   if (dbType === "postgres") {
@@ -728,6 +806,30 @@ async function getSetting(key) {
     return row?.value || null;
   }
   return jsonState.app_settings[key] || null;
+}
+
+async function getSettings(keys = []) {
+  const result = {};
+  if (!Array.isArray(keys) || !keys.length) return result;
+  if (dbType === "postgres") {
+    const res = await pgPool.query("SELECT key, value FROM app_settings WHERE key = ANY($1::text[])", [keys]);
+    for (const row of res.rows) {
+      result[row.key] = row.value || null;
+    }
+    return result;
+  }
+  if (dbType === "sqlite") {
+    const placeholders = keys.map(() => "?").join(",");
+    const stmt = sqliteDb.prepare(`SELECT key, value FROM app_settings WHERE key IN (${placeholders})`);
+    for (const row of stmt.all(...keys)) {
+      result[row.key] = row.value || null;
+    }
+    return result;
+  }
+  for (const k of keys) {
+    if (jsonState.app_settings[k]) result[k] = jsonState.app_settings[k];
+  }
+  return result;
 }
 
 async function setSetting(key, value) {
@@ -1109,6 +1211,7 @@ function getDbType() {
 
 module.exports = {
   initDb,
+  withConnection,
   getDbType,
   getAutomations,
   getAutomation,
@@ -1117,11 +1220,13 @@ module.exports = {
   toggleAutomation,
   updateAutomationCheckResult,
   isPostProcessed,
+  getProcessedPostIds,
   recordProcessedPost,
   getProcessedPosts,
   recordLog,
   getLogs,
   getSetting,
+  getSettings,
   setSetting,
   getPubblieMappings,
   getPubblieMapping,

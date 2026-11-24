@@ -1,5 +1,6 @@
 const db = require("./db");
 const { isStandardPostFormat } = require("./postFilter");
+const { getRomeDateParts, getNextDaily1800RomeMs } = require("./cronSchedule");
 
 function normalizeContentText(str) {
   if (!str) return "";
@@ -36,43 +37,6 @@ function parseFilterKeywords(filterKeywords) {
 
 function escapeRegexPattern(string) {
   return string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function getRomeDateParts(utcMs = Date.now()) {
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Europe/Rome",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false
-  });
-  const parts = {};
-  for (const p of formatter.formatToParts(new Date(utcMs))) {
-    if (p.type !== "literal") parts[p.type] = Number(p.value);
-  }
-  if (parts.hour === 24) parts.hour = 0;
-  return parts;
-}
-
-function getNextDaily1800RomeMs(nowMs = Date.now()) {
-  const parts = getRomeDateParts(nowMs);
-  const romeAsUtcMs = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
-  const offsetMs = romeAsUtcMs - Math.floor(nowMs / 1000) * 1000;
-  const todayTargetRomeUtcMs = Date.UTC(parts.year, parts.month - 1, parts.day, 18, 0, 0);
-  let targetUtcMs = todayTargetRomeUtcMs - offsetMs;
-
-  if (targetUtcMs <= nowMs) {
-    const tomorrowProbeMs = targetUtcMs + 24 * 3600 * 1000;
-    const tomParts = getRomeDateParts(tomorrowProbeMs);
-    const tomRomeAsUtcMs = Date.UTC(tomParts.year, tomParts.month - 1, tomParts.day, tomParts.hour, tomParts.minute, tomParts.second);
-    const tomOffsetMs = tomRomeAsUtcMs - Math.floor(tomorrowProbeMs / 1000) * 1000;
-    targetUtcMs = Date.UTC(tomParts.year, tomParts.month - 1, tomParts.day, 18, 0, 0) - tomOffsetMs;
-  }
-
-  return targetUtcMs;
 }
 
 class AutomationEngine {
@@ -122,9 +86,15 @@ class AutomationEngine {
     return this.matchesKeywords(text, excludeKeywords);
   }
 
-  async findMatchingTimelineDecision(post) {
+  async findMatchingTimelineDecision(post, preloadedDecisions = null) {
     try {
-      const allDecisions = await db.getTimelineDecisions();
+      const allDecisions = preloadedDecisions || await db.getTimelineDecisions();
+      if (!allDecisions || typeof allDecisions !== "object") return null;
+
+      if (allDecisions[post.id]) {
+        return allDecisions[post.id];
+      }
+
       const entries = Object.values(allDecisions);
       if (!entries.length) return null;
 
@@ -156,8 +126,8 @@ class AutomationEngine {
     return null;
   }
 
-  async runSingleAutomation(automationId, triggerType = "MANUAL", force = false) {
-    const automation = await db.getAutomation(automationId);
+  async runSingleAutomation(automationId, triggerType = "MANUAL", force = false, sharedContext = null) {
+    const automation = sharedContext?.automation || await db.getAutomation(automationId);
     if (!automation) throw new Error("Automazione non trovata");
     if (!automation.enabled && !force) {
       return { skipped: true, reason: "Automazione disattivata" };
@@ -212,6 +182,10 @@ class AutomationEngine {
       const createdAdIdsForRule = [];
       let currentAdsetId = automation.adset_id;
 
+      const processedPostIds = sharedContext?.processedPostIds || (typeof db.getProcessedPostIds === "function" ? await db.getProcessedPostIds() : null);
+      const timelineDecisions = sharedContext?.timelineDecisions || await db.getTimelineDecisions().catch(() => ({}));
+      const pubblieMappings = sharedContext?.pubblieMappings || await db.getPubblieMappings().catch(() => []);
+
       for (const post of rawPosts) {
         // 1. Check publication date - STRICT! Post must be newer than start time!
         const postTime = post.createdTime ? new Date(post.createdTime).getTime() : 0;
@@ -221,18 +195,17 @@ class AutomationEngine {
           continue;
         }
 
-        // 2. Check if already processed
-        const alreadyDone = await db.isPostProcessed(post.id);
+        // 2. Check if already processed (in-memory Set lookup avoids N+1 DB queries)
+        const alreadyDone = processedPostIds
+          ? processedPostIds.has(String(post.id))
+          : await db.isPostProcessed(post.id);
         if (alreadyDone) {
           report.skippedCount++;
           continue;
         }
 
-        // 2b. Check Timeline Flow Decision (User curated flow)
-        let timelineDecision = await db.getTimelineDecision(post.id);
-        if (!timelineDecision) {
-          timelineDecision = await this.findMatchingTimelineDecision(post);
-        }
+        // 2b. Check Timeline Flow Decision (in-memory lookup avoids N+1 DB queries)
+        const timelineDecision = await this.findMatchingTimelineDecision(post, timelineDecisions);
 
         if (timelineDecision && timelineDecision.sponsorship_status === "EXCLUDED") {
           console.log(`[ENGINE] Post ${post.id} escluso dalla sponsorizzazione per decisione nella Linea Temporale (Flow).`);
@@ -327,15 +300,12 @@ class AutomationEngine {
 
           let ctaLink = automation.cta_link || "";
           let ctaType = automation.cta_type || "LEARN_MORE";
-          if (!ctaLink) {
-            try {
-              const mappings = await db.getPubblieMappings();
-              const m = mappings.find(map => map.channel_id === automation.source_id || map.automation_id === automation.id);
-              if (m?.cta_link) {
-                ctaLink = m.cta_link;
-                ctaType = m.cta_type || ctaType;
-              }
-            } catch {}
+          if (!ctaLink && Array.isArray(pubblieMappings)) {
+            const m = pubblieMappings.find(map => map.channel_id === automation.source_id || map.automation_id === automation.id);
+            if (m?.cta_link) {
+              ctaLink = m.cta_link;
+              ctaType = m.cta_type || ctaType;
+            }
           }
 
           if (ctaLink) {
@@ -376,6 +346,7 @@ class AutomationEngine {
             rule_applied: ruleApplied,
             status: "SUCCESS"
           });
+          if (processedPostIds) processedPostIds.add(String(post.id));
 
           // Sync timeline decision state
           try {
@@ -427,6 +398,7 @@ class AutomationEngine {
             status: "FAILED",
             error_message: adError.message
           });
+          if (processedPostIds) processedPostIds.add(String(post.id));
         }
       }
 
@@ -481,47 +453,82 @@ class AutomationEngine {
 
   async runAllDueAutomations(triggerType = "CRON", forceAll = false) {
     if (this.isRunning) {
-      return { skipped: true, reason: "Un ciclo di automazione è già in corso" };
+      return { skipped: true, reason: "Un ciclo di automazione e gia in corso" };
     }
 
     this.isRunning = true;
-    const automations = await db.getAutomations();
-    const activeAutomations = automations.filter(a => a.enabled);
+    try {
+      const automations = await db.getAutomations();
+      const activeAutomations = automations.filter(a => a.enabled);
 
-    console.log(`[ENGINE] Controllo schedulato avviato (${triggerType}). Regole attive totali: ${activeAutomations.length}`);
+      console.log(`[ENGINE] Controllo schedulato avviato (${triggerType}). Regole attive totali: ${activeAutomations.length}`);
 
-    const results = [];
-    const now = Date.now();
-
-    for (const automation of activeAutomations) {
-      const intervalMs = (automation.check_interval_hours || 12) * 3600 * 1000;
-      const lastCheckTime = automation.last_checked_at ? new Date(automation.last_checked_at).getTime() : 0;
-      const isDue = forceAll || (now - lastCheckTime >= intervalMs);
-
-      if (isDue) {
-        try {
-          const report = await this.runSingleAutomation(automation.id, triggerType, forceAll);
-          results.push(report);
-        } catch (err) {
-          results.push({
-            automationId: automation.id,
-            automationName: automation.name,
-            error: err.message
-          });
+      if (!activeAutomations.length) {
+        if (triggerType === "CLOUDFLARE_CRON" || triggerType === "EXTERNAL_CRON" || triggerType === "DAILY_1800_SCHEDULER") {
+          await db.recordLog({
+            automation_id: "",
+            automation_name: "Check Automatico Giornaliero",
+            trigger_type: triggerType,
+            posts_found: 0,
+            ads_created: 0,
+            errors_count: 0,
+            details: { message: "Nessuna automazione attiva configurata al momento del check." }
+          }).catch(() => {});
         }
-      } else {
-        const nextDueInMinutes = Math.round((intervalMs - (now - lastCheckTime)) / 60000);
-        console.log(`[ENGINE] Automazione "${automation.name}" non ancora dovuta (prossimo controllo tra ~${nextDueInMinutes} min)`);
+        return {
+          triggerType,
+          executedCount: 0,
+          totalActive: 0,
+          results: []
+        };
       }
-    }
 
-    this.isRunning = false;
-    return {
-      triggerType,
-      executedCount: results.length,
-      totalActive: activeAutomations.length,
-      results
-    };
+      // Preload shared datasets ONCE for the entire cycle to eliminate N+1 PostgreSQL connections
+      const [processedPostIds, timelineDecisions, pubblieMappings] = await Promise.all([
+        typeof db.getProcessedPostIds === "function" ? db.getProcessedPostIds() : Promise.resolve(null),
+        db.getTimelineDecisions().catch(() => ({})),
+        db.getPubblieMappings().catch(() => [])
+      ]);
+
+      const results = [];
+      const now = Date.now();
+
+      for (const automation of activeAutomations) {
+        const intervalMs = (automation.check_interval_hours || 12) * 3600 * 1000;
+        const lastCheckTime = automation.last_checked_at ? new Date(automation.last_checked_at).getTime() : 0;
+        const isDue = forceAll || (now - lastCheckTime >= intervalMs);
+
+        if (isDue) {
+          try {
+            const report = await this.runSingleAutomation(automation.id, triggerType, forceAll, {
+              automation,
+              processedPostIds,
+              timelineDecisions,
+              pubblieMappings
+            });
+            results.push(report);
+          } catch (err) {
+            results.push({
+              automationId: automation.id,
+              automationName: automation.name,
+              error: err.message
+            });
+          }
+        } else {
+          const nextDueInMinutes = Math.round((intervalMs - (now - lastCheckTime)) / 60000);
+          console.log(`[ENGINE] Automazione "${automation.name}" non ancora dovuta (prossimo controllo tra ~${nextDueInMinutes} min)`);
+        }
+      }
+
+      return {
+        triggerType,
+        executedCount: results.length,
+        totalActive: activeAutomations.length,
+        results
+      };
+    } finally {
+      this.isRunning = false;
+    }
   }
 
   startInternalScheduler() {

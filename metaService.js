@@ -5,12 +5,14 @@ class MetaService {
     this.config = config;
     this.apiVersion = config.META_API_VERSION || API_DEFAULT_VERSION;
     this.graphBase = `https://graph.facebook.com/${this.apiVersion}`;
+    this.pageTokenCache = new Map();
   }
 
   updateConfig(newConfig) {
     this.config = { ...this.config, ...newConfig };
     this.apiVersion = this.config.META_API_VERSION || API_DEFAULT_VERSION;
     this.graphBase = `https://graph.facebook.com/${this.apiVersion}`;
+    if (this.pageTokenCache) this.pageTokenCache.clear();
   }
 
   isValidToken(val) {
@@ -115,9 +117,17 @@ class MetaService {
 
   async dynamicPageTokenForId(pageId) {
     if (!pageId) return null;
+    const cached = this.pageTokenCache?.get(pageId);
+    if (cached && Date.now() - cached.fetchedAt < 5 * 60 * 1000) {
+      return cached.token;
+    }
     try {
       const page = await this.graph(`/${pageId}`, { fields: "access_token" });
-      return page.access_token || null;
+      const token = page.access_token || null;
+      if (this.pageTokenCache) {
+        this.pageTokenCache.set(pageId, { token, fetchedAt: Date.now() });
+      }
+      return token;
     } catch {
       return null;
     }
