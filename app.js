@@ -1,15 +1,19 @@
 /* ============================================================================
-   AutoSponsorAds - Frontend Application Controller (v3.0)
-   Layout: Left Sidebar Menu | Center Workspace (List & Timeline) | Right Status
-   Theme: Carbon Black & Neon Green | Zero Emojis | Meta POST Only
+   AutoSponsorAds - Simplified Frontend & Guided Setup Controller (v6.0)
 ============================================================================ */
 
 const SESSION_TOKEN_KEY = "autosponsor_session_token";
+const ONBOARDING_DISMISSED_KEY = "autosponsor_onboarding_dismissed";
 
 const state = {
   authenticated: false,
   setupRequired: false,
+  metaConnected: false,
+  metaUserName: "",
   automations: [],
+  autoStatusFilter: "ALL",
+  allAdAccounts: [],
+  hiddenAccounts: [],
   adAccounts: [],
   campaignsByAccount: {},
   adsetsByCampaign: {},
@@ -22,17 +26,16 @@ const state = {
   archivedProjectIds: [],
   pubblieMappings: [],
   timelineItems: [],
-  timelineStats: {
-    total: 0,
-    upcomingCount: 0,
-    includedCount: 0,
-    excludedCount: 0,
-    sponsoredCount: 0,
-    externalCount: 0,
-    mappingsCount: 0
-  },
+  tlStatusFilter: "",
   nextCheckInfo: null,
-  countdownTimerId: null
+  countdownTimerId: null,
+  // Guided Profile Wizard state
+  autoWizStep: 1,
+  autoWizIsEditing: false,
+  autoNameManuallyEdited: false,
+  autoFilterMode: "ALL",
+  // Guided Pubblie Channel Wizard state
+  pmWizStep: 1
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -48,11 +51,8 @@ function getStoredSessionToken() {
 
 function setStoredSessionToken(token) {
   try {
-    if (token) {
-      localStorage.setItem(SESSION_TOKEN_KEY, token);
-    } else {
-      localStorage.removeItem(SESSION_TOKEN_KEY);
-    }
+    if (token) localStorage.setItem(SESSION_TOKEN_KEY, token);
+    else localStorage.removeItem(SESSION_TOKEN_KEY);
   } catch {}
 }
 
@@ -95,27 +95,23 @@ function updateAuthUI() {
   if (state.setupRequired) {
     if (setupGroup) setupGroup.style.display = "block";
     if (loginGroup) loginGroup.style.display = "none";
-    if (subtitle) subtitle.textContent = "Configurazione Iniziale Sicurezza";
+    if (subtitle) subtitle.textContent = "Configurazione Iniziale";
     if (infoBanner) {
-      infoBanner.innerHTML = "<strong>Benvenuto su AutoSponsorAds!</strong> Imposta una <strong>Master Password</strong> per proteggere l'accesso al pannello.";
+      infoBanner.innerHTML = "<strong>Benvenuto!</strong> Crea una <strong>Master Password</strong> per proteggere l'accesso.";
     }
     if (submitText) submitText.textContent = "Imposta Password e Accedi";
-    const newInput = $("#authNewPassword");
-    if (newInput) newInput.required = true;
-    const pwdInput = $("#authPassword");
-    if (pwdInput) pwdInput.required = false;
+    if ($("#authNewPassword")) $("#authNewPassword").required = true;
+    if ($("#authPassword")) $("#authPassword").required = false;
   } else {
     if (setupGroup) setupGroup.style.display = "none";
     if (loginGroup) loginGroup.style.display = "block";
-    if (subtitle) subtitle.textContent = "Pannello Protetto - Meta Ads";
+    if (subtitle) subtitle.textContent = "Accesso Protetto";
     if (infoBanner) {
-      infoBanner.innerHTML = "Inserisci la <strong>Master Password</strong> per accedere al pannello e gestire le inserzioni dei clienti Meta.";
+      infoBanner.innerHTML = "Inserisci la <strong>Master Password</strong> per accedere ai profili e alle campagne Meta Ads.";
     }
-    if (submitText) submitText.textContent = "Sblocca Accesso";
-    const newInput = $("#authNewPassword");
-    if (newInput) newInput.required = false;
-    const pwdInput = $("#authPassword");
-    if (pwdInput) pwdInput.required = true;
+    if (submitText) submitText.textContent = "Accedi al Pannello";
+    if ($("#authNewPassword")) $("#authNewPassword").required = false;
+    if ($("#authPassword")) $("#authPassword").required = true;
   }
 }
 
@@ -162,12 +158,10 @@ function bindAuthEvents() {
       const data = await res.json();
 
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Autenticazione fallita");
+        throw new Error(data.error || "Password non valida");
       }
 
-      if (data.token) {
-        setStoredSessionToken(data.token);
-      }
+      if (data.token) setStoredSessionToken(data.token);
 
       state.authenticated = true;
       state.setupRequired = false;
@@ -195,7 +189,7 @@ function bindAuthEvents() {
 }
 
 // ============================================================================
-// API Helper & Global Banner
+// API Helper & Formatting Utilities
 // ============================================================================
 async function api(url, options = {}) {
   const token = getStoredSessionToken();
@@ -217,11 +211,11 @@ async function api(url, options = {}) {
     setStoredSessionToken("");
     state.authenticated = false;
     updateAuthUI();
-    throw new Error("Sessione scaduta o non autorizzata. Effettua nuovamente l'accesso.");
+    throw new Error("Sessione scaduta. Effettua nuovamente l'accesso.");
   }
 
   if (!res.ok || data.error) {
-    throw new Error(data.error || `Errore richiesta HTTP (${res.status})`);
+    throw new Error(data.error || `Errore richiesta (${res.status})`);
   }
   return data;
 }
@@ -242,7 +236,7 @@ function showBanner(message, type = "info") {
   clearTimeout(banner._hideTimer);
   banner._hideTimer = setTimeout(() => {
     banner.hidden = true;
-  }, 7000);
+  }, 6500);
 }
 
 function escapeHtml(str) {
@@ -251,6 +245,20 @@ function escapeHtml(str) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function stripAnyEmoji(str = "") {
+  return String(str || "")
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function getThumbUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return trimmed;
+  return `https://wsrv.nl/?url=${encodeURIComponent(trimmed)}&w=100&h=100&fit=cover&q=72&output=webp`;
 }
 
 function formatDateTime(iso) {
@@ -273,6 +281,21 @@ function formatTimeShort(iso) {
   return d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
 }
 
+function getLocalDayKey(dateInput) {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (isNaN(d.getTime())) return "Senza Data";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function parseLocalDayKey(dayKey) {
+  const parts = String(dayKey).split("-").map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return null;
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+}
+
 function formatDurationHMS(ms) {
   if (ms === null || ms === undefined || ms < 0) return "--:--:--";
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -282,77 +305,203 @@ function formatDurationHMS(ms) {
   return `${h}:${m}:${s}`;
 }
 
+function requiresCtaByObjective(objectiveStr = "") {
+  const obj = String(objectiveStr || "").toUpperCase();
+  return (
+    obj.includes("TRAFFIC") ||
+    obj.includes("LINK_CLICKS") ||
+    obj.includes("SALES") ||
+    obj.includes("CONVERSIONS") ||
+    obj.includes("LEAD")
+  );
+}
+
 // ============================================================================
-// Navigation Tabs
+// Navigation, Top Status Chips & Guided Onboarding
 // ============================================================================
+function switchMainTab(targetId) {
+  $$(".nav-tab").forEach((b) => {
+    const isActive = b.dataset.tab === targetId;
+    b.classList.toggle("active", isActive);
+    b.setAttribute("aria-selected", String(isActive));
+  });
+  $$(".app-view").forEach((view) => {
+    const isMatch = view.id === targetId;
+    view.classList.toggle("active", isMatch);
+    view.hidden = !isMatch;
+  });
+
+  if (targetId === "timelineView") {
+    loadTimelineFeed();
+  } else if (targetId === "logsView") {
+    loadLogsAndHistory();
+  }
+}
+
 function bindNavigation() {
   $$(".nav-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const targetId = btn.dataset.tab;
-      $$(".nav-tab").forEach((b) => {
-        const isActive = b === btn;
-        b.classList.toggle("active", isActive);
-        b.setAttribute("aria-selected", String(isActive));
-      });
-      $$(".app-view").forEach((view) => {
-        const isMatch = view.id === targetId;
-        view.classList.toggle("active", isMatch);
-        view.hidden = !isMatch;
-      });
-
-      if (targetId === "timelineView") {
-        loadTimelineFeed();
-      } else if (targetId === "logsView") {
-        loadLogsAndHistory();
-      }
-    });
+    btn.addEventListener("click", () => switchMainTab(btn.dataset.tab));
   });
+
+  $("#topMetaChip")?.addEventListener("click", () => switchMainTab("guideView"));
+  $("#topPubblieChip")?.addEventListener("click", () => openPubblieModal());
 
   $("#globalBannerClose")?.addEventListener("click", () => {
     const b = $("#globalBanner");
     if (b) b.hidden = true;
   });
 
-  const cronUrlInput = $("#guideCronUrl");
-  if (cronUrlInput) {
-    cronUrlInput.value = `${window.location.origin}/api/cron/check-and-sponsor`;
-  }
+  $("#dismissOnboardingBtn")?.addEventListener("click", () => {
+    try { localStorage.setItem(ONBOARDING_DISMISSED_KEY, "1"); } catch {}
+    const card = $("#onboardingCard");
+    if (card) card.hidden = true;
+  });
+
+  $("#showGuideChecklistBtn")?.addEventListener("click", () => {
+    try { localStorage.removeItem(ONBOARDING_DISMISSED_KEY); } catch {}
+    updateOnboardingUI(true);
+  });
+
+  $("#obActionMeta")?.addEventListener("click", () => switchMainTab("guideView"));
+  $("#obActionProfile")?.addEventListener("click", () => openAutomationModal(null));
+  $("#obActionPubblie")?.addEventListener("click", () => openPubblieModal());
+
+  $$("#logsSubTabs .pill-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.subtab;
+      $$("#logsSubTabs .pill-tab").forEach((b) => b.classList.toggle("active", b === btn));
+      $("#processedPane").hidden = target !== "processedPane";
+      $("#executionsPane").hidden = target !== "executionsPane";
+    });
+  });
 
   const hostOnly = window.location.host || "autosponsorads.workers.dev";
   const isLocal = hostOnly.startsWith("localhost") || hostOnly.startsWith("127.0.0.1");
   const oauthProto = isLocal ? "http" : "https";
 
-  const appDomainInput = $("#guideAppDomain");
-  if (appDomainInput) {
-    appDomainInput.value = hostOnly;
+  if ($("#guideCronUrl")) {
+    $("#guideCronUrl").value = `${window.location.origin}/api/cron/check-and-sponsor`;
   }
-
-  const oauthRedirectInput = $("#guideOAuthRedirectUrl");
-  if (oauthRedirectInput) {
-    oauthRedirectInput.value = `${oauthProto}://${hostOnly}/auth/callback`;
+  if ($("#guideAppDomain")) {
+    $("#guideAppDomain").value = hostOnly;
+  }
+  if ($("#guideOAuthRedirectUrl")) {
+    $("#guideOAuthRedirectUrl").value = `${oauthProto}://${hostOnly}/auth/callback`;
   }
 
   $("#copyAppDomainBtn")?.addEventListener("click", () => {
-    const val = $("#guideAppDomain")?.value || "";
-    navigator.clipboard?.writeText(val);
+    navigator.clipboard?.writeText($("#guideAppDomain")?.value || "");
     showBanner("Dominio dell'app copiato negli appunti!", "success");
   });
 
   $("#copyOAuthRedirectBtn")?.addEventListener("click", () => {
-    const val = $("#guideOAuthRedirectUrl")?.value || "";
-    navigator.clipboard?.writeText(val);
+    navigator.clipboard?.writeText($("#guideOAuthRedirectUrl")?.value || "");
     showBanner("URI di reindirizzamento OAuth copiato negli appunti!", "success");
   });
 
   $("#copyCronUrlBtn")?.addEventListener("click", () => {
-    const val = $("#guideCronUrl")?.value || "";
-    navigator.clipboard?.writeText(val);
-    showBanner("URL Cron copiato negli appunti!", "success");
+    navigator.clipboard?.writeText($("#guideCronUrl")?.value || "");
+    showBanner("URL Webhook Cron copiato negli appunti!", "success");
+  });
+
+  $("#saveMetaTokenBtn")?.addEventListener("click", async () => {
+    const tokenVal = ($("#manualMetaTokenInput")?.value || "").trim();
+    if (!tokenVal) {
+      showBanner("Incolla prima un Access Token Meta valido.", "error");
+      return;
+    }
+    const btn = $("#saveMetaTokenBtn");
+    btn.disabled = true;
+    btn.textContent = "Verifica...";
+    try {
+      const res = await api("/api/meta/save-token", {
+        method: "POST",
+        body: JSON.stringify({ token: tokenVal })
+      });
+      $("#manualMetaTokenInput").value = "";
+      if (res.health?.ok) {
+        showBanner(`Token Meta verificato e salvato! Connesso come ${res.health.user?.name || "Utente Meta"}.`, "success");
+      } else {
+        showBanner(`Token salvato, ma Meta ha restituito un avviso: ${res.health?.error || "Verifica permessi"}`, "error");
+      }
+      state.campaignsByAccount = {};
+      state.adsetsByCampaign = {};
+      state.sourcesByAccount = {};
+      await Promise.all([loadStatusAndKPIs(), loadMetaConfig()]);
+    } catch (err) {
+      showBanner(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Verifica e Salva";
+    }
+  });
+
+  $("#guideSavePubblieKeyBtn")?.addEventListener("click", () => {
+    savePubblieApiKeyFromInput("#guidePubblieKeyInput", "#guideSavePubblieKeyBtn");
+  });
+
+  $("#guideOpenChannelsBtn")?.addEventListener("click", () => openPubblieModal());
+
+  $("#disconnectPubblieBtn")?.addEventListener("click", async () => {
+    if (!confirm("Vuoi scollegare la chiave API di Pubblie.io?")) return;
+    try {
+      await api("/api/pubblie/disconnect", { method: "POST" });
+      showBanner("Pubblie scollegato.", "info");
+      await loadPubblieStatusAndData();
+      await loadTimelineFeed();
+    } catch (err) {
+      showBanner(err.message, "error");
+    }
   });
 }
 
+function updateOnboardingUI(forceVisible = false) {
+  const card = $("#onboardingCard");
+  if (!card) return;
+
+  const hasMeta = state.metaConnected;
+  const hasProfiles = state.automations.length > 0;
+  const hasPubblie = Boolean(state.pubblieStatus?.configured && state.pubblieStatus?.connection?.ok);
+
+  $("#obStepMeta")?.classList.toggle("done", hasMeta);
+  if ($("#obBadgeMeta")) $("#obBadgeMeta").textContent = hasMeta ? "✓" : "1";
+  if ($("#obTextMeta")) {
+    $("#obTextMeta").textContent = hasMeta
+      ? `Connesso come ${state.metaUserName || "Account Meta"}.`
+      : "Autorizza Facebook e Instagram per leggere pagine e campagne.";
+  }
+  if ($("#obActionMeta")) $("#obActionMeta").textContent = hasMeta ? "Gestisci" : "Collega Meta";
+
+  $("#obStepProfile")?.classList.toggle("done", hasProfiles);
+  if ($("#obBadgeProfile")) $("#obBadgeProfile").textContent = hasProfiles ? "✓" : "2";
+  if ($("#obTextProfile")) {
+    $("#obTextProfile").textContent = hasProfiles
+      ? `${state.automations.length} ${state.automations.length === 1 ? "profilo configurato" : "profili configurati"}.`
+      : "Scegli con il wizard quale Pagina FB o Profilo IG sponsorizzare.";
+  }
+
+  $("#obStepPubblie")?.classList.toggle("done", hasPubblie);
+  if ($("#obBadgePubblie")) $("#obBadgePubblie").textContent = hasPubblie ? "✓" : "3";
+  if ($("#obTextPubblie")) {
+    $("#obTextPubblie").textContent = hasPubblie
+      ? `Collegato (${state.pubblieMappings.length} canali mappati).`
+      : "Collega Pubblie.io per vedere e filtrare in anticipo i post programmati.";
+  }
+
+  let dismissed = false;
+  try { dismissed = localStorage.getItem(ONBOARDING_DISMISSED_KEY) === "1"; } catch {}
+
+  if (forceVisible) {
+    card.hidden = false;
+  } else if (dismissed) {
+    card.hidden = true;
+  } else {
+    card.hidden = hasMeta && hasProfiles;
+  }
+}
+
 // ============================================================================
-// Boot & Platform Status Right Sidebar
+// Boot & Platform Status
 // ============================================================================
 async function bootDashboardData() {
   const params = new URLSearchParams(window.location.search);
@@ -371,6 +520,7 @@ async function bootDashboardData() {
     loadPubblieStatusAndData()
   ]);
 
+  updateOnboardingUI();
   loadTimelineFeed();
   loadLogsAndHistory();
   startCountdownLoop();
@@ -381,28 +531,43 @@ async function loadStatusAndKPIs() {
     const status = await api("/api/status");
 
     const dbTypeEl = $("#kpiDbType");
-    const dbStatusEl = $("#kpiDbStatus");
-    if (dbTypeEl) dbTypeEl.textContent = status.dbType === "postgres" ? "PostgreSQL" : "SQLite";
-    if (dbStatusEl) dbStatusEl.textContent = status.dbType === "postgres" ? "Cloud Persistente" : "Disco Locale";
+    if (dbTypeEl) {
+      dbTypeEl.textContent = status.dbType === "postgres" ? "PG Cloud" : (status.dbType === "sqlite" ? "SQLite" : "JSON");
+    }
 
     const metaStatusEl = $("#kpiMetaStatus");
     const metaIndEl = $("#kpiMetaIndicator");
-    if (status.tokenHealth?.ok) {
-      if (metaStatusEl) metaStatusEl.textContent = status.tokenHealth.user?.name || "Connesso";
+    const connMetaBadge = $("#connMetaBadge");
+    const connMetaDesc = $("#connMetaDesc");
+
+    state.metaConnected = Boolean(status.tokenHealth?.ok);
+    state.metaUserName = status.tokenHealth?.user?.name || "";
+
+    if (state.metaConnected) {
+      if (metaStatusEl) metaStatusEl.textContent = state.metaUserName || "Connesso";
       if (metaIndEl) metaIndEl.className = "status-indicator ok";
+      if (connMetaBadge) {
+        connMetaBadge.className = "status-pill SUCCESS";
+        connMetaBadge.textContent = "CONNESSO";
+      }
+      if (connMetaDesc) {
+        connMetaDesc.textContent = `Connesso a Meta Graph API come ${state.metaUserName || "Utente Autorizzato"}.`;
+      }
     } else {
-      if (metaStatusEl) metaStatusEl.textContent = "Token Mancante o Scaduto";
+      if (metaStatusEl) metaStatusEl.textContent = "Da collegare";
       if (metaIndEl) metaIndEl.className = "status-indicator err";
+      if (connMetaBadge) {
+        connMetaBadge.className = "status-pill ERROR";
+        connMetaBadge.textContent = "NON CONNESSO";
+      }
     }
 
     const sched = status.scheduler || status.nextCheck;
     if (sched) {
-      state.nextCheckInfo = {
-        ...sched,
-        fetchedAt: Date.now()
-      };
+      state.nextCheckInfo = { ...sched, fetchedAt: Date.now() };
       renderCountdownUI();
     }
+    updateOnboardingUI();
   } catch (err) {
     console.warn("Status load warning:", err.message);
   }
@@ -410,48 +575,34 @@ async function loadStatusAndKPIs() {
 
 function startCountdownLoop() {
   if (state.countdownTimerId) clearInterval(state.countdownTimerId);
-  state.countdownTimerId = setInterval(() => {
-    renderCountdownUI();
-  }, 1000);
+  state.countdownTimerId = setInterval(renderCountdownUI, 1000);
 }
 
 function renderCountdownUI() {
   const info = state.nextCheckInfo;
-  const headerVal = $("#headerCountdownTimer");
-  const headerDot = $("#headerTimerDot");
   const kpiVal = $("#kpiNextCheckTimer");
   const kpiSub = $("#kpiNextCheckSub");
   const kpiInd = $("#kpiNextCheckIndicator");
 
   if (!info) {
-    if (headerVal) headerVal.textContent = "--:--:--";
     if (kpiVal) kpiVal.textContent = "--:--:--";
-    if (kpiSub) kpiSub.textContent = "Ogni giorno alle 18:00";
+    if (kpiSub) kpiSub.textContent = "Check 18:00:";
     if (kpiInd) kpiInd.className = "status-indicator";
     return;
   }
 
   if (info.isRunning) {
-    if (headerVal) headerVal.textContent = "In corso...";
-    if (kpiVal) kpiVal.textContent = "ATTIVO";
-    if (kpiSub) kpiSub.textContent = "Controllo post in esecuzione...";
+    if (kpiVal) kpiVal.textContent = "In corso...";
+    if (kpiSub) kpiSub.textContent = "Check:";
     if (kpiInd) kpiInd.className = "status-indicator ok";
     return;
   }
 
   const elapsed = Date.now() - (info.fetchedAt || Date.now());
   const remaining = Math.max(0, (info.nextDueMs || 0) - elapsed);
-  const formatted = formatDurationHMS(remaining);
-
-  if (headerVal) headerVal.textContent = formatted;
-  if (headerDot) headerDot.className = info.hasActive ? "timer-pulse-dot" : "timer-pulse-dot paused";
-  if (kpiVal) kpiVal.textContent = formatted;
+  if (kpiVal) kpiVal.textContent = formatDurationHMS(remaining);
   if (kpiInd) kpiInd.className = info.hasActive ? "status-indicator ok" : "status-indicator";
-  if (kpiSub) {
-    kpiSub.textContent = info.hasActive
-      ? "Ogni giorno alle ore 18:00"
-      : "Alle 18:00 (nessuna regola attiva)";
-  }
+  if (kpiSub) kpiSub.textContent = info.hasActive ? "Check 18:00 tra:" : "Alle 18:00 (pausa):";
 }
 
 // ============================================================================
@@ -460,30 +611,91 @@ function renderCountdownUI() {
 async function loadMetaConfig() {
   try {
     const cfg = await api("/api/meta/config");
-    state.adAccounts = cfg.adAccounts || [];
+    state.allAdAccounts = cfg.adAccounts || [];
+    state.hiddenAccounts = cfg.hiddenAccounts || [];
+    recomputeVisibleAdAccounts();
+    renderAccountsVisibilityList();
     populateAdAccountSelectors();
   } catch (err) {
     console.warn("Meta config error:", err.message);
   }
 }
 
-function populateAdAccountSelectors() {
+function recomputeVisibleAdAccounts() {
+  const visible = state.allAdAccounts.filter((a) => !state.hiddenAccounts.includes(a.id));
+  state.adAccounts = visible.length ? visible : [...state.allAdAccounts];
+  const lbl = $("#visibleAccountsCountLabel");
+  if (lbl) {
+    lbl.textContent = `${state.adAccounts.length} su ${state.allAdAccounts.length}`;
+  }
+}
+
+function renderAccountsVisibilityList() {
+  const container = $("#accountsVisibilityList");
+  if (!container) return;
+
+  if (!state.allAdAccounts.length) {
+    container.innerHTML = `<span class="form-hint">Nessun account pubblicitario caricato. Collega prima Meta Ads.</span>`;
+    return;
+  }
+
+  container.innerHTML = state.allAdAccounts.map((acc) => {
+    const isVisible = !state.hiddenAccounts.includes(acc.id);
+    return `
+      <label class="acc-vis-item">
+        <input type="checkbox" class="js-acc-vis-chk" data-id="${escapeHtml(acc.id)}" ${isVisible ? "checked" : ""}>
+        <span><strong>${escapeHtml(acc.name || acc.id)}</strong> <small class="mono" style="color: var(--text-muted);">(${escapeHtml(acc.id)})</small></span>
+      </label>
+    `;
+  }).join("");
+
+  container.querySelectorAll(".js-acc-vis-chk").forEach((chk) => {
+    chk.addEventListener("change", async () => {
+      const id = chk.dataset.id;
+      const nextHidden = chk.checked
+        ? state.hiddenAccounts.filter((x) => x !== id)
+        : [...new Set([...state.hiddenAccounts, id])];
+
+      state.hiddenAccounts = nextHidden;
+      recomputeVisibleAdAccounts();
+      populateAdAccountSelectors();
+
+      try {
+        await api("/api/settings/hidden-accounts", {
+          method: "POST",
+          body: JSON.stringify({ hiddenAccounts: nextHidden })
+        });
+      } catch (err) {
+        showBanner(err.message, "error");
+      }
+    });
+  });
+}
+
+function populateAdAccountSelectors(extraIncludeId = null) {
+  const list = [...state.adAccounts];
+  if (extraIncludeId && !list.some((a) => a.id === extraIncludeId)) {
+    const extra = state.allAdAccounts.find((a) => a.id === extraIncludeId);
+    if (extra) list.unshift(extra);
+  }
+
   const selects = [$("#autoAdAccount"), $("#manualAdAccount"), $("#mapMetaAdAccount"), $("#ptAdAccount")];
   selects.forEach((sel) => {
     if (!sel) return;
     const current = sel.value;
-    sel.innerHTML = state.adAccounts.length
-      ? state.adAccounts.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (${escapeHtml(a.id)})</option>`).join("")
-      : `<option value="">Nessun Account Ads disponibile</option>`;
-    if (current && state.adAccounts.some((a) => a.id === current)) {
+    sel.innerHTML = list.length
+      ? list.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name || a.id)} (${escapeHtml(a.id)})</option>`).join("")
+      : `<option value="">Collega prima Meta Ads...</option>`;
+    if (current && list.some((a) => a.id === current)) {
       sel.value = current;
     }
   });
 
-  if (state.adAccounts.length > 0) {
-    const firstAcc = state.adAccounts[0].id;
-    onManualAccountChange(firstAcc);
-    onMapMetaAccountChange(firstAcc);
+  if (list.length > 0) {
+    const manualAcc = $("#manualAdAccount")?.value || list[0].id;
+    const mapAcc = $("#mapMetaAdAccount")?.value || list[0].id;
+    onManualAccountChange(manualAcc);
+    onMapMetaAccountChange(mapAcc);
   }
 }
 
@@ -503,10 +715,10 @@ async function fetchCampaignsForAccount(accountId) {
   return state.campaignsByAccount[accountId];
 }
 
-async function fetchAdsetsForCampaign(accountId, campaignId) {
+async function fetchAdsetsForCampaign(accountId, campaignId, force = false) {
   if (!accountId || !campaignId) return [];
   const key = `${accountId}_${campaignId}`;
-  if (state.adsetsByCampaign[key]) return state.adsetsByCampaign[key];
+  if (!force && state.adsetsByCampaign[key]) return state.adsetsByCampaign[key];
   const res = await api(`/api/meta/adsets?accountId=${encodeURIComponent(accountId)}&campaignId=${encodeURIComponent(campaignId)}`);
   state.adsetsByCampaign[key] = res.data || [];
   return state.adsetsByCampaign[key];
@@ -521,7 +733,7 @@ async function fetchRulesForAccount(accountId) {
 }
 
 // ============================================================================
-// VIEW 1: Automations List (Elenco Strutturato, non Griglia)
+// VIEW 1: Profili Monitorati (Simplified Cards)
 // ============================================================================
 async function loadAutomations() {
   try {
@@ -530,22 +742,24 @@ async function loadAutomations() {
     renderAutomations();
     updateAutomationKPIs();
     populateAutomationLinkSelect();
+    updateOnboardingUI();
   } catch (err) {
-    showBanner(`Errore caricamento automazioni: ${err.message}`, "error");
+    showBanner(`Errore caricamento profili: ${err.message}`, "error");
   }
 }
 
 function updateAutomationKPIs() {
   const total = state.automations.length;
   const active = state.automations.filter((a) => a.enabled).length;
+  const paused = total - active;
 
-  const badge = $("#badgeActiveCount");
-  const kpiActive = $("#kpiActiveAutomations");
-  const kpiTotal = $("#kpiTotalAutomations");
+  if ($("#badgeActiveCount")) $("#badgeActiveCount").textContent = String(active);
+  if ($("#kpiActiveAutomations")) $("#kpiActiveAutomations").textContent = String(active);
+  if ($("#kpiTotalAutomations")) $("#kpiTotalAutomations").textContent = `/ ${total}`;
 
-  if (badge) badge.textContent = String(active);
-  if (kpiActive) kpiActive.textContent = String(active);
-  if (kpiTotal) kpiTotal.textContent = `su ${total} totali`;
+  if ($("#autoCountAll")) $("#autoCountAll").textContent = String(total);
+  if ($("#autoCountActive")) $("#autoCountActive").textContent = String(active);
+  if ($("#autoCountPaused")) $("#autoCountPaused").textContent = String(paused);
 }
 
 function renderAutomations() {
@@ -553,7 +767,7 @@ function renderAutomations() {
   if (!container) return;
 
   const query = ($("#autoSearchInput")?.value || "").toLowerCase().trim();
-  const statusFilter = $("#autoFilterStatus")?.value || "ALL";
+  const statusFilter = state.autoStatusFilter || "ALL";
 
   const filtered = state.automations.filter((a) => {
     if (statusFilter === "ACTIVE" && !a.enabled) return false;
@@ -566,63 +780,76 @@ function renderAutomations() {
   });
 
   if (!filtered.length) {
+    const isEmptyTotal = state.automations.length === 0;
     container.innerHTML = `
       <div class="empty-box">
-        <h3 style="margin: 0 0 6px; color: var(--text-primary);">Nessuna regola di automazione trovata</h3>
-        <p style="margin: 0;">Clicca su <strong>+ Nuova Automazione</strong> nel menu a sinistra per configurare il monitoraggio automatico dei post Facebook o Instagram.</p>
+        <h3>${isEmptyTotal ? "Nessun profilo configurato" : "Nessun profilo trovato per questo filtro"}</h3>
+        <p>${isEmptyTotal
+          ? "Avvia il setup guidato per scegliere una Pagina Facebook o un Profilo Instagram e collegarlo a una campagna Meta Ads."
+          : "Prova a cambiare filtro o parola cercata."
+        }</p>
+        ${isEmptyTotal ? `<button class="btn btn-primary btn-sm" id="emptyBoxStartWizardBtn" type="button">+ Avvia Setup Guidato Profilo</button>` : ""}
       </div>
     `;
+    $("#emptyBoxStartWizardBtn")?.addEventListener("click", () => openAutomationModal(null));
     return;
   }
 
   container.innerHTML = filtered.map((auto) => {
-    const platformName = auto.platform === "Facebook" ? "Facebook" : "Instagram";
-    const stateLabel = auto.enabled ? "Attiva" : "In pausa";
-    const filterInfo = auto.filter_keywords ? `Filtro: ${auto.filter_keywords}` : "Tutti i nuovi post";
+    const isFb = auto.platform === "Facebook";
+    const statusDotClass = auto.last_run_status || "IDLE";
+    const intervalNum = Number(auto.check_interval_hours || 24);
+    const scheduleLabel = intervalNum === 24
+      ? "Ogni giorno alle 18:00"
+      : (intervalNum < 1 ? `Ogni ${Math.round(intervalNum * 60)} min` : `Ogni ${intervalNum}h`);
+    const hasError = auto.last_run_status === "ERROR" && auto.last_run_message;
 
     return `
-      <article class="auto-list-row ${auto.enabled ? "" : "paused"}" data-id="${escapeHtml(auto.id)}">
-        <div class="auto-col-main">
+      <article class="profile-card ${auto.enabled ? "" : "paused"}" data-id="${escapeHtml(auto.id)}">
+        <div class="profile-col-info">
+          <div class="auto-row-badges">
+            <span class="platform-tag ${isFb ? "fb" : "ig"}">${isFb ? "FACEBOOK" : "INSTAGRAM"}</span>
+            <span class="badge-tag ${auto.enabled ? "" : "muted"}">${auto.enabled ? "ATTIVO" : "IN PAUSA"}</span>
+            ${auto.filter_keywords ? `<span class="keyword-badge" title="Filtro attivo">${escapeHtml(auto.filter_keywords)}</span>` : ""}
+          </div>
           <h3 class="auto-title" title="${escapeHtml(auto.name)}">${escapeHtml(auto.name)}</h3>
-          <div class="meta-inline">
-            <span>${escapeHtml(platformName)}</span>
-            <span aria-hidden="true">&middot;</span>
-            <span>${escapeHtml(auto.source_name || auto.source_id)}</span>
-            <span aria-hidden="true">&middot;</span>
-            <span>${escapeHtml(stateLabel)}</span>
+          <div class="auto-source-line" title="${escapeHtml(auto.source_name || auto.source_id)}">
+            ${escapeHtml(auto.source_name || auto.source_id)}
           </div>
         </div>
 
-        <div class="auto-col-target">
-          <div class="auto-line-primary" title="${escapeHtml(auto.campaign_name || auto.campaign_id)}">
-            ${escapeHtml(auto.campaign_name || auto.campaign_id)} &rarr; ${escapeHtml(auto.adset_name || auto.adset_id)}
+        <div class="profile-col-route">
+          <div class="route-arrow-box" title="${escapeHtml(auto.campaign_name || auto.campaign_id)} -> ${escapeHtml(auto.adset_name || auto.adset_id)}">
+            <strong>${escapeHtml(auto.campaign_name || auto.campaign_id)}</strong>
+            <span class="arrow-sep">&rarr;</span>
+            <span>${escapeHtml(auto.adset_name || auto.adset_id)}</span>
           </div>
-          <div class="meta-inline">
-            <span>${escapeHtml(filterInfo)}</span>
-            <span aria-hidden="true">&middot;</span>
-            <span>Stato ad: ${escapeHtml(auto.ad_status || "ACTIVE")}</span>
+          <div class="profile-meta-sub">
+            <span>${escapeHtml(scheduleLabel)}</span>
+            <span>&middot;</span>
+            <span title="${escapeHtml(auto.last_run_message || "")}">
+              <span class="dot-status ${escapeHtml(statusDotClass)}"></span>
+              Ultimo check: ${escapeHtml(formatDateTime(auto.last_checked_at))}
+            </span>
           </div>
+          ${hasError ? `<div class="profile-error-note">${escapeHtml(auto.last_run_message.slice(0, 140))}</div>` : ""}
         </div>
 
-        <div class="auto-col-schedule">
-          <div class="auto-line-primary">Ogni giorno alle 18:00</div>
-          <div class="meta-inline">
-            <span>Ultimo check: ${escapeHtml(formatDateTime(auto.last_checked_at))}</span>
-          </div>
-        </div>
-
-        <div class="auto-col-actions">
-          <label class="toggle-switch" title="Attiva o metti in pausa la regola">
+        <div class="profile-col-actions">
+          <label class="toggle-switch" title="${auto.enabled ? "Metti in pausa" : "Attiva monitoraggio"}">
             <input type="checkbox" class="js-toggle-auto" aria-label="Attiva ${escapeHtml(auto.name)}" data-id="${escapeHtml(auto.id)}" ${auto.enabled ? "checked" : ""}>
             <span class="toggle-slider"></span>
           </label>
-          <button class="btn btn-secondary btn-xs js-run-auto" data-id="${escapeHtml(auto.id)}" type="button">
+          <button class="btn btn-secondary btn-xs js-run-auto" data-id="${escapeHtml(auto.id)}" type="button" title="Controlla subito nuovi post">
             Controlla
           </button>
           <button class="btn btn-ghost btn-xs js-edit-auto" data-id="${escapeHtml(auto.id)}" type="button">
             Modifica
           </button>
-          <button class="btn btn-danger-ghost btn-xs js-delete-auto" data-id="${escapeHtml(auto.id)}" type="button">
+          <button class="btn btn-ghost btn-xs js-dup-auto" data-id="${escapeHtml(auto.id)}" type="button" title="Duplica profilo">
+            Duplica
+          </button>
+          <button class="btn btn-danger-ghost btn-xs js-delete-auto" data-id="${escapeHtml(auto.id)}" type="button" title="Elimina profilo">
             Elimina
           </button>
         </div>
@@ -639,7 +866,7 @@ function renderAutomations() {
           method: "POST",
           body: JSON.stringify({ enabled })
         });
-        showBanner(`Regola ${enabled ? "attivata" : "messa in pausa"}.`, "success");
+        showBanner(`Profilo ${enabled ? "attivato" : "messo in pausa"}.`, "success");
         await loadAutomations();
         await loadStatusAndKPIs();
       } catch (err) {
@@ -659,13 +886,13 @@ function renderAutomations() {
         const res = await api(`/api/automations/${encodeURIComponent(id)}/run`, { method: "POST" });
         const rep = res.report || {};
         showBanner(
-          `Controllo completato: ${rep.postsFound || 0} POST letti, ${rep.adsCreated || 0} nuove inserzioni create.`,
+          `Controllo completato: ${rep.postsFound || 0} post letti, ${rep.adsCreated || 0} nuove inserzioni create.`,
           rep.errorsCount > 0 ? "error" : "success"
         );
         await loadAutomations();
         await loadStatusAndKPIs();
       } catch (err) {
-        showBanner(`Errore esecuzione: ${err.message}`, "error");
+        showBanner(`Errore controllo: ${err.message}`, "error");
       } finally {
         btn.disabled = false;
         btn.textContent = orig;
@@ -680,14 +907,27 @@ function renderAutomations() {
     });
   });
 
+  container.querySelectorAll(".js-dup-auto").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const res = await api(`/api/automations/${encodeURIComponent(btn.dataset.id)}/duplicate`, { method: "POST" });
+        showBanner("Profilo duplicato (in pausa). Puoi ora modificarlo e attivarlo.", "success");
+        await loadAutomations();
+        if (res.data) openAutomationModal(res.data);
+      } catch (err) {
+        showBanner(err.message, "error");
+      }
+    });
+  });
+
   container.querySelectorAll(".js-delete-auto").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.id;
       const auto = state.automations.find((a) => a.id === id);
-      if (!confirm(`Vuoi eliminare definitivamente la regola "${auto?.name || id}"?`)) return;
+      if (!confirm(`Vuoi eliminare il profilo "${auto?.name || id}"?`)) return;
       try {
         await api(`/api/automations/${encodeURIComponent(id)}`, { method: "DELETE" });
-        showBanner("Regola eliminata.", "success");
+        showBanner("Profilo eliminato.", "success");
         await loadAutomations();
         await loadStatusAndKPIs();
       } catch (err) {
@@ -698,35 +938,264 @@ function renderAutomations() {
 }
 
 // ============================================================================
-// Automation Modal Create / Edit
+// GUIDED WIZARD 1: Aggiungi / Modifica Profilo Meta (3 Passi Guidati)
 // ============================================================================
+function showAutoWizardError(msg = "") {
+  const box = $("#autoWizardError");
+  if (!box) return;
+  if (!msg) {
+    box.hidden = true;
+    box.textContent = "";
+  } else {
+    box.textContent = msg;
+    box.hidden = false;
+  }
+}
+
+function setAutoWizardStep(step) {
+  state.autoWizStep = step;
+  showAutoWizardError("");
+
+  $("#autoWizStep1").hidden = step !== 1;
+  $("#autoWizStep2").hidden = step !== 2;
+  $("#autoWizStep3").hidden = step !== 3;
+
+  $$("#autoWizardStepper .wizard-step-tab").forEach((tab) => {
+    const s = Number(tab.dataset.step);
+    tab.classList.toggle("active", s === step);
+    tab.classList.toggle("completed", s < step);
+  });
+
+  $("#autoWizPrevBtn").hidden = step === 1;
+  $("#autoWizNextBtn").hidden = step === 3;
+  $("#saveAutoBtn").hidden = step !== 3;
+
+  if (step === 2) updateAutoCampaignObjectiveHint();
+  if (step === 3) updateAutoWizardSummary();
+}
+
+function validateAutoWizardCurrentStep() {
+  if (state.autoWizStep === 1) {
+    const acc = $("#autoAdAccount")?.value;
+    const src = $("#autoSource")?.value;
+    const name = ($("#autoName")?.value || "").trim();
+
+    if (!acc) {
+      showAutoWizardError("Seleziona un Account Pubblicitario Meta. Se non ne vedi, collega prima Meta Ads nella scheda Connessioni.");
+      return false;
+    }
+    if (!src) {
+      showAutoWizardError("Seleziona una Pagina Facebook o un Profilo Instagram da monitorare.");
+      return false;
+    }
+    if (!name) {
+      showAutoWizardError("Inserisci un nome identificativo per questo profilo (es. Nome Cliente — Instagram).");
+      $("#autoName")?.focus();
+      return false;
+    }
+    return true;
+  }
+
+  if (state.autoWizStep === 2) {
+    const camp = $("#autoCampaign")?.value;
+    const adset = $("#autoAdset")?.value;
+    if (!camp) {
+      showAutoWizardError("Seleziona una Campagna Meta Ads di destinazione.");
+      return false;
+    }
+    if (!adset) {
+      showAutoWizardError("Seleziona un Gruppo di Inserzioni (AdSet) in cui pubblicare i post.");
+      return false;
+    }
+
+    const accId = $("#autoAdAccount")?.value;
+    const campObj = (state.campaignsByAccount[accId] || []).find((c) => c.id === camp);
+    const ctaLink = ($("#autoCtaLink")?.value || "").trim();
+    if (campObj && requiresCtaByObjective(campObj.objective) && !ctaLink) {
+      showAutoWizardError("Questa campagna ha obiettivo Traffico/Conversioni: inserisci l'URL Sito Web (CTA) per evitare errori Meta (#1443128).");
+      $("#autoCtaLink")?.focus();
+      return false;
+    }
+    return true;
+  }
+
+  return true;
+}
+
+function autoSuggestProfileName() {
+  if (state.autoWizIsEditing || state.autoNameManuallyEdited) return;
+  const platform = $("#autoPlatform")?.value || "Instagram";
+  const sourceOpt = $("#autoSource")?.selectedOptions?.[0];
+  const sourceLabel = sourceOpt?.value ? sourceOpt.textContent.trim() : "";
+  if (sourceLabel && $("#autoName")) {
+    $("#autoName").value = `${sourceLabel} — ${platform}`;
+  }
+}
+
+function setAutoPlatformChoice(platform) {
+  const sel = $("#autoPlatform");
+  if (sel) sel.value = platform;
+  $$("#autoPlatformCards .choice-card").forEach((card) => {
+    card.classList.toggle("active", card.dataset.platform === platform);
+  });
+}
+
+function setAutoFilterMode(mode) {
+  state.autoFilterMode = mode;
+  $$("#autoFilterModeCards .choice-card").forEach((card) => {
+    card.classList.toggle("active", card.dataset.filterMode === mode);
+  });
+  const kwBox = $("#autoKeywordsBox");
+  if (kwBox) kwBox.hidden = mode !== "KEYWORDS";
+}
+
+function updateAutoCampaignObjectiveHint() {
+  const accId = $("#autoAdAccount")?.value || "";
+  const campId = $("#autoCampaign")?.value || "";
+  const campaigns = state.campaignsByAccount[accId] || [];
+  const camp = campaigns.find((c) => c.id === campId);
+  const needsCta = camp ? requiresCtaByObjective(camp.objective) : false;
+
+  const box = $("#autoSmartCtaBox");
+  const notice = $("#autoObjectiveNotice");
+  if (box) box.classList.toggle("highlight-required", needsCta);
+  if (notice) notice.hidden = !needsCta;
+}
+
+function updateAutoWizardSummary() {
+  const box = $("#autoWizardSummary");
+  if (!box) return;
+
+  const platform = $("#autoPlatform")?.value || "Instagram";
+  const sourceText = $("#autoSource")?.selectedOptions?.[0]?.textContent || "-";
+  const campOpt = $("#autoCampaign")?.selectedOptions?.[0];
+  const campText = campOpt?.dataset?.rawName || campOpt?.textContent || "-";
+  const adsetOpt = $("#autoAdset")?.selectedOptions?.[0];
+  const adsetText = adsetOpt?.dataset?.rawName || adsetOpt?.textContent || "-";
+  const intervalText = $("#autoInterval")?.selectedOptions?.[0]?.textContent || "Ogni giorno alle ore 18:00";
+  const kw = state.autoFilterMode === "KEYWORDS" ? ($("#autoKeywords")?.value || "").trim() : "";
+
+  box.innerHTML = `
+    <div style="font-weight: 800; color: var(--neon); margin-bottom: 4px;">Riepilogo Configurazione</div>
+    <div class="wizard-summary-row"><span>Profilo monitorato:</span> <strong>${escapeHtml(platform)} &middot; ${escapeHtml(sourceText)}</strong></div>
+    <div class="wizard-summary-row"><span>Destinazione Ads:</span> <strong>${escapeHtml(campText)} &rarr; ${escapeHtml(adsetText)}</strong></div>
+    <div class="wizard-summary-row"><span>Contenuti inclusi:</span> <strong>${kw ? `Solo post con: ${escapeHtml(kw)}` : "Tutti i nuovi POST pubblicati"}</strong></div>
+    <div class="wizard-summary-row"><span>Pianificazione:</span> <strong>${escapeHtml(intervalText)} &middot; Non-retroattivo</strong></div>
+  `;
+}
+
 function bindAutomationModal() {
   $("#openNewAutoModalBtn")?.addEventListener("click", () => openAutomationModal(null));
   $("#emptyStateNewBtn")?.addEventListener("click", () => openAutomationModal(null));
   $("#closeAutoModalBtn")?.addEventListener("click", closeAutomationModal);
   $("#cancelAutoModalBtn")?.addEventListener("click", closeAutomationModal);
 
+  $$("#autoStatusPills .pill-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.autoStatusFilter = btn.dataset.status || "ALL";
+      $$("#autoStatusPills .pill-tab").forEach((b) => b.classList.toggle("active", b === btn));
+      renderAutomations();
+    });
+  });
+
   $("#autoSearchInput")?.addEventListener("input", renderAutomations);
-  $("#autoFilterStatus")?.addEventListener("change", renderAutomations);
 
-  $("#autoAdAccount")?.addEventListener("change", (e) => {
-    onAutoModalAccountChange(e.target.value);
+  $("#autoWizNextBtn")?.addEventListener("click", () => {
+    if (!validateAutoWizardCurrentStep()) return;
+    setAutoWizardStep(Math.min(3, state.autoWizStep + 1));
   });
 
-  $("#autoPlatform")?.addEventListener("change", () => {
-    populateAutoModalSources($("#autoAdAccount")?.value);
+  $("#autoWizPrevBtn")?.addEventListener("click", () => {
+    setAutoWizardStep(Math.max(1, state.autoWizStep - 1));
   });
+
+  $$("#autoWizardStepper .wizard-step-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const targetStep = Number(tab.dataset.step);
+      if (targetStep < state.autoWizStep || state.autoWizIsEditing) {
+        setAutoWizardStep(targetStep);
+      } else if (targetStep === state.autoWizStep + 1 && validateAutoWizardCurrentStep()) {
+        setAutoWizardStep(targetStep);
+      }
+    });
+  });
+
+  $$("#autoPlatformCards .choice-card").forEach((card) => {
+    card.addEventListener("click", async () => {
+      setAutoPlatformChoice(card.dataset.platform);
+      await populateAutoModalSources($("#autoAdAccount")?.value);
+      autoSuggestProfileName();
+    });
+  });
+
+  $$("#autoFilterModeCards .choice-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      setAutoFilterMode(card.dataset.filterMode);
+      if (card.dataset.filterMode === "KEYWORDS") {
+        $("#autoKeywords")?.focus();
+      }
+      updateAutoWizardSummary();
+    });
+  });
+
+  $("#autoName")?.addEventListener("input", () => {
+    state.autoNameManuallyEdited = Boolean(($("#autoName")?.value || "").trim());
+  });
+
+  $("#autoSource")?.addEventListener("change", () => autoSuggestProfileName());
+  $("#autoAdAccount")?.addEventListener("change", (e) => onAutoModalAccountChange(e.target.value));
 
   $("#autoCampaign")?.addEventListener("change", (e) => {
+    updateAutoCampaignObjectiveHint();
     onAutoModalCampaignChange($("#autoAdAccount")?.value, e.target.value);
+  });
+
+  $("#autoCloneAdsetInlineBtn")?.addEventListener("click", async () => {
+    const accountId = $("#autoAdAccount")?.value;
+    const campaignId = $("#autoCampaign")?.value;
+    const adsetId = $("#autoAdset")?.value;
+    const adsetOpt = $("#autoAdset")?.selectedOptions?.[0];
+
+    if (!accountId || !adsetId) {
+      showAutoWizardError("Seleziona prima un Gruppo di Inserzioni da duplicare.");
+      return;
+    }
+
+    const baseName = (adsetOpt?.dataset?.rawName || adsetOpt?.textContent || "AdSet").replace(/\s*\([A-Z_]+\)\s*$/, "");
+    const suggested = `${baseName} - AutoSponsor`;
+    const newName = prompt("Nome del nuovo Gruppo di Inserzioni duplicato (verra creato ATTIVO su Meta):", suggested);
+    if (newName === null) return;
+
+    const btn = $("#autoCloneAdsetInlineBtn");
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Duplicazione in corso...";
+
+    try {
+      const res = await api("/api/meta/adsets/clone", {
+        method: "POST",
+        body: JSON.stringify({ accountId, adsetId, newName: newName.trim() })
+      });
+      await fetchAdsetsForCampaign(accountId, campaignId, true);
+      await onAutoModalCampaignChange(accountId, campaignId, res.data?.id);
+      showBanner(`Nuovo Gruppo Inserzioni "${res.data?.name}" creato e selezionato!`, "success");
+    } catch (err) {
+      showAutoWizardError(`Impossibile duplicare AdSet: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
   });
 
   $("#autoAdsetFullStrategy")?.addEventListener("change", (e) => {
     const val = e.target.value;
     const row = $("#autoCloneOptionsRow");
-    if (row) {
-      row.style.display = (val === "CLONE_EXISTING_ADSET" || val === "CREATE_NEW_ADSET") ? "grid" : "none";
-    }
+    if (row) row.hidden = !(val === "CLONE_EXISTING_ADSET" || val === "CREATE_NEW_ADSET");
+  });
+
+  ["#autoKeywords", "#autoInterval", "#autoAdStatus"].forEach((sel) => {
+    $(sel)?.addEventListener("input", updateAutoWizardSummary);
+    $(sel)?.addEventListener("change", updateAutoWizardSummary);
   });
 
   $("#globalRunBtn")?.addEventListener("click", async () => {
@@ -735,27 +1204,34 @@ function bindAutomationModal() {
     const text = $("#globalRunText");
     if (btn) btn.disabled = true;
     if (spinner) spinner.hidden = false;
-    if (text) text.textContent = "Controllo in corso...";
+    if (text) text.textContent = "Controllo...";
 
     try {
       const res = await api("/api/automations/run-all", { method: "POST" });
       showBanner(
-        `Controllo globale completato: eseguite ${res.result?.executedCount || 0} regole attive.`,
+        `Controllo completato su ${res.result?.executedCount || 0} profili attivi.`,
         "success"
       );
       await loadAutomations();
       await loadStatusAndKPIs();
     } catch (err) {
-      showBanner(`Errore esecuzione globale: ${err.message}`, "error");
+      showBanner(`Errore controllo globale: ${err.message}`, "error");
     } finally {
       if (btn) btn.disabled = false;
       if (spinner) spinner.hidden = true;
-      if (text) text.textContent = "Esegui Tutto Ora";
+      if (text) text.textContent = "Controlla Tutti Ora";
     }
   });
 
   $("#automationForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.autoWizStep < 3) {
+      if (validateAutoWizardCurrentStep()) {
+        setAutoWizardStep(state.autoWizStep + 1);
+      }
+      return;
+    }
+
     const saveBtn = $("#saveAutoBtn");
     const spinner = $("#saveAutoSpinner");
     if (saveBtn) saveBtn.disabled = true;
@@ -764,22 +1240,25 @@ function bindAutomationModal() {
     try {
       const id = $("#autoId")?.value || "";
       const accountId = $("#autoAdAccount")?.value || "";
-      const accountObj = state.adAccounts.find((a) => a.id === accountId);
-      const platform = $("#autoPlatform")?.value || "Facebook";
+      const accountObj = state.allAdAccounts.find((a) => a.id === accountId);
+      const platform = $("#autoPlatform")?.value || "Instagram";
       const sourceId = $("#autoSource")?.value || "";
       const sourceOpt = $("#autoSource")?.selectedOptions?.[0];
       const sourceName = sourceOpt ? sourceOpt.textContent : sourceId;
       const pageId = sourceOpt?.dataset?.pageId || (platform === "Facebook" ? sourceId : "");
 
       const campaignId = $("#autoCampaign")?.value || "";
-      const campaignName = $("#autoCampaign")?.selectedOptions?.[0]?.textContent || campaignId;
+      const campOpt = $("#autoCampaign")?.selectedOptions?.[0];
+      const campaignName = campOpt?.dataset?.rawName || campOpt?.textContent || campaignId;
       const adsetId = $("#autoAdset")?.value || "";
-      const adsetName = $("#autoAdset")?.selectedOptions?.[0]?.textContent || adsetId;
+      const adsetOpt = $("#autoAdset")?.selectedOptions?.[0];
+      const adsetName = adsetOpt?.dataset?.rawName || adsetOpt?.textContent || adsetId;
       const ruleId = $("#autoRule")?.value || "";
       const ruleName = ruleId ? ($("#autoRule")?.selectedOptions?.[0]?.textContent || "") : "";
 
       const startLocal = $("#autoStartTime")?.value;
       const startTimeIso = startLocal ? new Date(startLocal).toISOString() : new Date().toISOString();
+      const filterKeywords = state.autoFilterMode === "KEYWORDS" ? ($("#autoKeywords")?.value || "").trim() : "";
 
       const payload = {
         name: ($("#autoName")?.value || "").trim(),
@@ -793,15 +1272,15 @@ function bindAutomationModal() {
         campaign_name: campaignName,
         adset_id: adsetId,
         adset_name: adsetName,
-        rule_id: ruleId || null,
+        rule_id: ruleId || "",
         rule_name: ruleName,
-        filter_keywords: ($("#autoKeywords")?.value || "").trim(),
+        filter_keywords: filterKeywords,
         exclude_keywords: ($("#autoExcludeKeywords")?.value || "").trim(),
         ad_name_pattern: ($("#autoNamePattern")?.value || "ADV - {platform} - {post}").trim(),
         check_interval_hours: Number($("#autoInterval")?.value || 24),
         ad_status: $("#autoAdStatus")?.value || "ACTIVE",
         adset_full_strategy: $("#autoAdsetFullStrategy")?.value || "ROTATE_OLDEST",
-        adset_clone_source_id: $("#autoCloneSourceAdset")?.value || null,
+        adset_clone_source_id: $("#autoCloneSourceAdset")?.value || "",
         adset_clone_name_pattern: ($("#autoCloneNamePattern")?.value || "{adset} - Auto {date}").trim(),
         cta_link: ($("#autoCtaLink")?.value || "").trim(),
         cta_type: $("#autoCtaType")?.value || "LEARN_MORE",
@@ -814,20 +1293,20 @@ function bindAutomationModal() {
           method: "PUT",
           body: JSON.stringify(payload)
         });
-        showBanner("Regola di automazione aggiornata!", "success");
+        showBanner("Profilo aggiornato con successo!", "success");
       } else {
         await api("/api/automations", {
           method: "POST",
           body: JSON.stringify(payload)
         });
-        showBanner("Nuova regola di automazione creata!", "success");
+        showBanner("Nuovo profilo configurato e attivo!", "success");
       }
 
       closeAutomationModal();
       await loadAutomations();
       await loadStatusAndKPIs();
     } catch (err) {
-      showBanner(err.message, "error");
+      showAutoWizardError(err.message);
     } finally {
       if (saveBtn) saveBtn.disabled = false;
       if (spinner) spinner.hidden = true;
@@ -838,13 +1317,23 @@ function bindAutomationModal() {
 async function openAutomationModal(auto = null) {
   const modal = $("#automationModal");
   if (!modal) return;
-  modal.hidden = false;
 
-  $("#modalTitle").textContent = auto ? "Modifica Regola di Automazione" : "Nuova Regola di Automazione";
+  populateAdAccountSelectors(auto?.ad_account_id || null);
+
+  state.autoWizIsEditing = Boolean(auto);
+  state.autoNameManuallyEdited = Boolean(auto?.name);
+
+  $("#modalTitle").textContent = auto ? `Modifica Profilo: ${auto.name}` : "Aggiungi Nuovo Profilo (Guidato)";
+  $("#saveAutoBtnLabel").textContent = auto ? "Salva Modifiche" : "Salva e Attiva Profilo";
+
   $("#autoId").value = auto?.id || "";
   $("#autoName").value = auto?.name || "";
-  $("#autoPlatform").value = auto?.platform || "Facebook";
-  $("#autoKeywords").value = auto?.filter_keywords || "";
+  setAutoPlatformChoice(auto?.platform || "Instagram");
+
+  const existingKw = (auto?.filter_keywords || "").trim();
+  $("#autoKeywords").value = existingKw;
+  setAutoFilterMode(existingKw ? "KEYWORDS" : "ALL");
+
   $("#autoExcludeKeywords").value = auto?.exclude_keywords || "";
   $("#autoInterval").value = String(auto?.check_interval_hours || 24);
   $("#autoAdStatus").value = auto?.ad_status || "ACTIVE";
@@ -858,7 +1347,7 @@ async function openAutomationModal(auto = null) {
   const cloneRow = $("#autoCloneOptionsRow");
   if (cloneRow) {
     const strat = $("#autoAdsetFullStrategy").value;
-    cloneRow.style.display = (strat === "CLONE_EXISTING_ADSET" || strat === "CREATE_NEW_ADSET") ? "grid" : "none";
+    cloneRow.hidden = !(strat === "CLONE_EXISTING_ADSET" || strat === "CREATE_NEW_ADSET");
   }
 
   const dt = auto?.start_time ? new Date(auto.start_time) : new Date();
@@ -868,7 +1357,11 @@ async function openAutomationModal(auto = null) {
   const targetAcc = auto?.ad_account_id || state.adAccounts[0]?.id || "";
   if ($("#autoAdAccount")) $("#autoAdAccount").value = targetAcc;
 
+  modal.hidden = false;
+  setAutoWizardStep(1);
+
   await onAutoModalAccountChange(targetAcc, auto);
+  if (!auto) autoSuggestProfileName();
 }
 
 function closeAutomationModal() {
@@ -883,20 +1376,21 @@ async function onAutoModalAccountChange(accountId, presetAuto = null) {
     populateAutoModalCampaigns(accountId, presetAuto?.campaign_id, presetAuto?.adset_id, presetAuto?.adset_clone_source_id),
     populateAutoModalRules(accountId, presetAuto?.rule_id)
   ]);
+  if (!presetAuto) autoSuggestProfileName();
 }
 
 async function populateAutoModalSources(accountId, selectedSourceId = null) {
   const sel = $("#autoSource");
   if (!sel) return;
-  sel.innerHTML = `<option value="">Caricamento sorgenti...</option>`;
+  sel.innerHTML = `<option value="">Caricamento profili...</option>`;
 
   try {
     const sources = await fetchSourcesForAccount(accountId);
-    const platform = $("#autoPlatform")?.value || "Facebook";
+    const platform = $("#autoPlatform")?.value || "Instagram";
     const list = platform === "Facebook" ? (sources.facebookPages || []) : (sources.instagramAccounts || []);
 
     if (!list.length) {
-      sel.innerHTML = `<option value="">Nessuna sorgente ${platform} trovata</option>`;
+      sel.innerHTML = `<option value="">Nessun profilo ${platform} trovato su questo account</option>`;
       return;
     }
 
@@ -907,8 +1401,8 @@ async function populateAutoModalSources(accountId, selectedSourceId = null) {
     if (selectedSourceId && list.some((s) => s.id === selectedSourceId)) {
       sel.value = selectedSourceId;
     }
-  } catch (err) {
-    sel.innerHTML = `<option value="">Errore caricamento sorgenti</option>`;
+  } catch {
+    sel.innerHTML = `<option value="">Errore lettura profili Meta</option>`;
   }
 }
 
@@ -926,7 +1420,7 @@ async function populateAutoModalCampaigns(accountId, selectedCampaignId = null, 
     }
 
     campSel.innerHTML = campaigns.map((c) =>
-      `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.status)})</option>`
+      `<option value="${escapeHtml(c.id)}" data-raw-name="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${escapeHtml(c.status)})</option>`
     ).join("");
 
     const targetCamp = (selectedCampaignId && campaigns.some((c) => c.id === selectedCampaignId))
@@ -934,9 +1428,10 @@ async function populateAutoModalCampaigns(accountId, selectedCampaignId = null, 
       : campaigns[0].id;
     campSel.value = targetCamp;
 
+    updateAutoCampaignObjectiveHint();
     await onAutoModalCampaignChange(accountId, targetCamp, selectedAdsetId, selectedCloneId);
   } catch {
-    campSel.innerHTML = `<option value="">Errore caricamento campagne</option>`;
+    campSel.innerHTML = `<option value="">Errore lettura campagne</option>`;
   }
 }
 
@@ -949,12 +1444,12 @@ async function onAutoModalCampaignChange(accountId, campaignId, selectedAdsetId 
   try {
     const adsets = await fetchAdsetsForCampaign(accountId, campaignId);
     if (!adsets.length) {
-      adsetSel.innerHTML = `<option value="">Nessun gruppo inserzioni trovato</option>`;
+      adsetSel.innerHTML = `<option value="">Nessun gruppo inserzioni in questa campagna</option>`;
       return;
     }
 
     adsetSel.innerHTML = adsets.map((a) =>
-      `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (${escapeHtml(a.status)})</option>`
+      `<option value="${escapeHtml(a.id)}" data-raw-name="${escapeHtml(a.name)}">${escapeHtml(a.name)} (${escapeHtml(a.status)})</option>`
     ).join("");
 
     if (selectedAdsetId && adsets.some((a) => a.id === selectedAdsetId)) {
@@ -962,7 +1457,7 @@ async function onAutoModalCampaignChange(accountId, campaignId, selectedAdsetId 
     }
 
     if (cloneSel) {
-      cloneSel.innerHTML = `<option value="">Usa lo stesso Gruppo Inserzioni selezionato sopra</option>` +
+      cloneSel.innerHTML = `<option value="">Usa lo stesso AdSet selezionato</option>` +
         adsets.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join("");
       if (selectedCloneId) cloneSel.value = selectedCloneId;
     }
@@ -985,71 +1480,275 @@ async function populateAutoModalRules(accountId, selectedRuleId = null) {
 }
 
 // ============================================================================
-// VIEW 2: Timeline Flow & Pubblie Integration (Meta POST Only, No Duplicates)
+// VIEW 2 & GUIDED WIZARD 2: Timeline Post & Pubblie Channel Wizard
 // ============================================================================
+async function savePubblieApiKeyFromInput(inputSel, btnSel) {
+  const inp = $(inputSel);
+  const btn = $(btnSel);
+  const apiKey = (inp?.value || "").trim();
+  if (!apiKey) {
+    showBanner("Inserisci una Personal API Key di Pubblie valida.", "error");
+    return false;
+  }
+  const orig = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Connessione...";
+  }
+  try {
+    await api("/api/pubblie/save-key", {
+      method: "POST",
+      body: JSON.stringify({ apiKey })
+    });
+    showBanner("Pubblie.io collegato con successo!", "success");
+    if (inp) inp.value = "";
+    await loadPubblieStatusAndData();
+    await loadTimelineFeed();
+    updatePubblieModalKeyGate();
+    return true;
+  } catch (err) {
+    showBanner(err.message, "error");
+    return false;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+}
+
+async function runAutoMapPubblie(btnEl) {
+  if (!btnEl) return;
+  const origText = btnEl.textContent;
+  btnEl.disabled = true;
+  btnEl.textContent = "Sincronizzazione...";
+  try {
+    const res = await api("/api/pubblie/auto-map", { method: "POST", body: JSON.stringify({}) });
+    const count = res.syncedCount || 0;
+    showBanner(
+      count > 0
+        ? `Sincronizzati ${count} nuovi canali Pubblie dai tuoi Profili Meta attivi!`
+        : "Tutti i canali compatibili risultano gia collegati.",
+      "success"
+    );
+    await loadPubblieStatusAndData();
+    await loadTimelineFeed();
+  } catch (err) {
+    showBanner(err.message, "error");
+  } finally {
+    btnEl.disabled = false;
+    btnEl.textContent = origText;
+  }
+}
+
+function setPubblieModalTab(tabId) {
+  $$("#pubblieModalTabs .pill-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.pmtab === tabId);
+  });
+  $("#pmTabWizard").hidden = tabId !== "pmTabWizard";
+  $("#pmTabMappings").hidden = tabId !== "pmTabMappings";
+  $("#pmTabVisibility").hidden = tabId !== "pmTabVisibility";
+}
+
+function showPmWizardError(msg = "") {
+  const box = $("#pmWizardError");
+  if (!box) return;
+  if (!msg) {
+    box.hidden = true;
+    box.textContent = "";
+  } else {
+    box.textContent = msg;
+    box.hidden = false;
+  }
+}
+
+function setPmWizardStep(step) {
+  state.pmWizStep = step;
+  showPmWizardError("");
+
+  $("#pmStep1").hidden = step !== 1;
+  $("#pmStep2").hidden = step !== 2;
+  $("#pmStep3").hidden = step !== 3;
+
+  $$("#pmWizardStepper .wizard-step-tab").forEach((t) => {
+    const s = Number(t.dataset.pmstep);
+    t.classList.toggle("active", s === step);
+    t.classList.toggle("completed", s < step);
+  });
+
+  $("#pmPrevBtn").hidden = step === 1;
+  $("#pmNextBtn").hidden = step === 3;
+  $("#pmSubmitBtn").hidden = step !== 3;
+
+  if (step === 3) populateMapMetaSourcesForStep3();
+}
+
+function validatePmWizardStep() {
+  if (state.pmWizStep === 1) {
+    if (!state.pubblieStatus?.configured) {
+      showPmWizardError("Collega prima la tua API Key di Pubblie nel riquadro qui sopra.");
+      return false;
+    }
+    if (!$("#mapPubblieProject")?.value) {
+      showPmWizardError("Seleziona un Progetto cliente su Pubblie.");
+      return false;
+    }
+    if (!$("#mapPubblieChannel")?.value) {
+      showPmWizardError("Seleziona il canale Facebook o Instagram da collegare.");
+      return false;
+    }
+    return true;
+  }
+
+  if (state.pmWizStep === 2) {
+    if (!$("#mapMetaAdAccount")?.value || !$("#mapMetaCampaign")?.value || !$("#mapMetaAdset")?.value) {
+      showPmWizardError("Seleziona Account Pubblicitario, Campagna e Gruppo di Inserzioni.");
+      return false;
+    }
+    return true;
+  }
+
+  return true;
+}
+
+function updatePubblieModalKeyGate() {
+  const isConnected = Boolean(state.pubblieStatus?.configured && state.pubblieStatus?.connection?.ok);
+  const gate = $("#pubblieKeyGate");
+  const wrap = $("#pubblieWizardWrap");
+  if (gate) gate.hidden = isConnected;
+  if (wrap) wrap.style.opacity = isConnected ? "1" : "0.5";
+}
+
+async function autoSuggestMetaTargetForSelectedChannel() {
+  const projectId = $("#mapPubblieProject")?.value || "";
+  const channelId = $("#mapPubblieChannel")?.value || "";
+  const channelOpt = $("#mapPubblieChannel")?.selectedOptions?.[0];
+  const provider = (channelOpt?.dataset?.provider || "").toLowerCase();
+  if (!projectId || !channelId) return;
+
+  const existing = state.pubblieMappings.find((m) => m.project_id === projectId && m.channel_id === channelId);
+  if (existing) {
+    if ($("#mapMetaAdAccount") && existing.ad_account_id) {
+      $("#mapMetaAdAccount").value = existing.ad_account_id;
+      await onMapMetaAccountChange(existing.ad_account_id, existing.campaign_id, existing.adset_id);
+    }
+    if ($("#mapMetaAutomation")) $("#mapMetaAutomation").value = existing.automation_id || "";
+    if ($("#mapCtaLink")) $("#mapCtaLink").value = existing.cta_link || "";
+    if ($("#mapCtaType") && existing.cta_type) $("#mapCtaType").value = existing.cta_type;
+    if ($("#mapAutoSponsor")) $("#mapAutoSponsor").checked = Boolean(existing.auto_sponsor_on_publish);
+    return;
+  }
+
+  const projObj = state.pubblieProjects.find((p) => p.id === projectId);
+  const projName = (projObj?.name || "").toLowerCase().trim();
+  const targetPlat = provider.includes("insta") ? "instagram" : "facebook";
+  const matchedAuto = state.automations.find((a) => {
+    if ((a.platform || "").toLowerCase() !== targetPlat) return false;
+    const hay = `${a.name || ""} ${a.source_name || ""} ${a.campaign_name || ""}`.toLowerCase();
+    return projName && hay.includes(projName);
+  });
+
+  if (matchedAuto && $("#mapMetaAdAccount")) {
+    $("#mapMetaAdAccount").value = matchedAuto.ad_account_id;
+    await onMapMetaAccountChange(matchedAuto.ad_account_id, matchedAuto.campaign_id, matchedAuto.adset_id);
+    if ($("#mapMetaAutomation")) $("#mapMetaAutomation").value = matchedAuto.id;
+  }
+}
+
+async function populateMapMetaSourcesForStep3() {
+  const createAuto = Boolean($("#mapCreateAutoCheck")?.checked);
+  const srcBox = $("#mapMetaSourceBox");
+  const existBox = $("#mapExistingAutoBox");
+  if (srcBox) srcBox.hidden = !createAuto;
+  if (existBox) existBox.hidden = createAuto;
+
+  if (!createAuto) return;
+
+  const accountId = $("#mapMetaAdAccount")?.value || "";
+  const chOpt = $("#mapPubblieChannel")?.selectedOptions?.[0];
+  const provider = (chOpt?.dataset?.provider || "").toLowerCase();
+  const chName = (chOpt?.dataset?.name || "").toLowerCase();
+  const isFb = provider.includes("face") || provider === "fb";
+
+  const sel = $("#mapMetaSource");
+  if (!sel || !accountId) return;
+  sel.innerHTML = `<option value="">Caricamento profili Meta...</option>`;
+
+  try {
+    const sources = await fetchSourcesForAccount(accountId);
+    const list = isFb ? (sources.facebookPages || []) : (sources.instagramAccounts || []);
+    if (!list.length) {
+      sel.innerHTML = `<option value="">Nessun profilo ${isFb ? "Facebook" : "Instagram"} trovato su questo account</option>`;
+      return;
+    }
+
+    sel.innerHTML = list.map((s) =>
+      `<option value="${escapeHtml(s.id)}" data-page-id="${escapeHtml(s.pageId || "")}" data-platform="${isFb ? "Facebook" : "Instagram"}">${escapeHtml(s.label || s.name || s.id)}</option>`
+    ).join("");
+
+    if (chName) {
+      const cleanCh = chName.replace(/^(instagram|facebook)\s*:\s*/i, "").replace(/[^a-z0-9]/g, "");
+      const best = list.find((s) => {
+        const cleanSrc = String(s.label || s.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        return cleanSrc && cleanCh && (cleanSrc.includes(cleanCh) || cleanCh.includes(cleanSrc));
+      });
+      if (best) sel.value = best.id;
+    }
+  } catch {
+    sel.innerHTML = `<option value="">Errore lettura profili Meta</option>`;
+  }
+}
+
 function bindTimelineEvents() {
   $("#refreshTimelineBtn")?.addEventListener("click", () => loadTimelineFeed());
-  $("#openPubblieModalBtn")?.addEventListener("click", openPubblieModal);
+  $("#openPubblieModalBtn")?.addEventListener("click", () => openPubblieModal());
   $("#closePubblieModalBtn")?.addEventListener("click", closePubblieModal);
   $("#donePubblieModalBtn")?.addEventListener("click", closePubblieModal);
 
-  $("#tlFilterProject")?.addEventListener("change", () => loadTimelineFeed());
-  $("#tlFilterPlatform")?.addEventListener("change", () => loadTimelineFeed());
-  $("#tlFilterStatus")?.addEventListener("change", () => loadTimelineFeed());
-  $("#tlSearchInput")?.addEventListener("input", () => renderTimeline());
+  $("#autoMapPubblieBtn")?.addEventListener("click", () => runAutoMapPubblie($("#autoMapPubblieBtn")));
+  $("#quickAutoMapBannerBtn")?.addEventListener("click", () => runAutoMapPubblie($("#quickAutoMapBannerBtn")));
 
-  $("#tlIncludeAllBtn")?.addEventListener("click", () => bulkUpdateTimelineStatus("INCLUDED"));
-  $("#tlExcludeAllBtn")?.addEventListener("click", () => bulkUpdateTimelineStatus("EXCLUDED"));
-
-  $("#savePubblieKeyBtn")?.addEventListener("click", async () => {
-    const apiKey = ($("#pubblieApiKeyInput")?.value || "").trim();
-    if (!apiKey) {
-      showBanner("Inserisci una API Key Pubblie valida.", "error");
-      return;
-    }
-    const btn = $("#savePubblieKeyBtn");
-    btn.disabled = true;
-    btn.textContent = "Connessione...";
-    try {
-      await api("/api/pubblie/save-key", {
-        method: "POST",
-        body: JSON.stringify({ apiKey })
-      });
-      showBanner("API Key Pubblie salvata e connessa con successo!", "success");
-      $("#pubblieApiKeyInput").value = "";
-      await loadPubblieStatusAndData();
-      await loadTimelineFeed();
-    } catch (err) {
-      showBanner(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Salva e Connetti";
-    }
+  $$("#pubblieModalTabs .pill-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setPubblieModalTab(btn.dataset.pmtab));
   });
 
-  $("#autoMapPubblieBtn")?.addEventListener("click", async () => {
-    const btn = $("#autoMapPubblieBtn");
-    if (!btn) return;
-    btn.disabled = true;
-    const origText = btn.textContent;
-    btn.textContent = "Sincronizzazione...";
-    try {
-      const res = await api("/api/pubblie/auto-map", { method: "POST", body: JSON.stringify({}) });
-      const count = res.syncedCount || 0;
-      showBanner(
-        count > 0
-          ? `Sincronizzate ${count} nuove mappature canali Pubblie dalle regole di Automazione Meta!`
-          : "Tutti i canali Facebook e Instagram dei progetti attivi risultano gia mappati.",
-        "success"
-      );
-      await loadPubblieStatusAndData();
-      await loadTimelineFeed();
-    } catch (err) {
-      showBanner(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = origText;
-    }
+  $("#pmNextBtn")?.addEventListener("click", () => {
+    if (!validatePmWizardStep()) return;
+    setPmWizardStep(Math.min(3, state.pmWizStep + 1));
+  });
+
+  $("#pmPrevBtn")?.addEventListener("click", () => {
+    setPmWizardStep(Math.max(1, state.pmWizStep - 1));
+  });
+
+  $$("#pmWizardStepper .wizard-step-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const target = Number(tab.dataset.pmstep);
+      if (target < state.pmWizStep) setPmWizardStep(target);
+      else if (target === state.pmWizStep + 1 && validatePmWizardStep()) setPmWizardStep(target);
+    });
+  });
+
+  $("#mapCreateAutoCheck")?.addEventListener("change", populateMapMetaSourcesForStep3);
+
+  $$("#tlStatusPills .pill-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.tlStatusFilter = btn.dataset.status || "";
+      $$("#tlStatusPills .pill-tab").forEach((b) => b.classList.toggle("active", b === btn));
+      renderTimeline();
+    });
+  });
+
+  $("#tlFilterProject")?.addEventListener("change", () => loadTimelineFeed());
+  $("#tlFilterPlatform")?.addEventListener("change", () => loadTimelineFeed());
+  $("#tlFilterDays")?.addEventListener("change", () => loadTimelineFeed());
+  $("#tlSearchInput")?.addEventListener("input", () => renderTimeline());
+
+  $("#tlIncludeAllBtn")?.addEventListener("click", () => bulkUpdateTimelineItems(getVisibleTimelineItems(), "INCLUDED"));
+  $("#tlExcludeAllBtn")?.addEventListener("click", () => bulkUpdateTimelineItems(getVisibleTimelineItems(), "EXCLUDED"));
+
+  $("#savePubblieKeyBtn")?.addEventListener("click", () => {
+    savePubblieApiKeyFromInput("#pubblieApiKeyInput", "#savePubblieKeyBtn");
   });
 
   $("#mapPubblieProject")?.addEventListener("change", (e) => {
@@ -1070,6 +1769,21 @@ function bindTimelineEvents() {
 
   $("#pubblieMappingForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.pmWizStep < 3) {
+      if (validatePmWizardStep()) setPmWizardStep(state.pmWizStep + 1);
+      return;
+    }
+
+    const createAuto = Boolean($("#mapCreateAutoCheck")?.checked);
+    const metaSourceId = $("#mapMetaSource")?.value || "";
+    if (createAuto && !metaSourceId) {
+      showPmWizardError("Seleziona la Pagina FB o il Profilo IG corrispondente, oppure deseleziona l'opzione di creazione automatica.");
+      return;
+    }
+
+    const submitBtn = $("#pmSubmitBtn");
+    if (submitBtn) submitBtn.disabled = true;
+
     try {
       const projectId = $("#mapPubblieProject")?.value || "";
       const projectName = $("#mapPubblieProject")?.selectedOptions?.[0]?.textContent || projectId;
@@ -1079,17 +1793,20 @@ function bindTimelineEvents() {
       const channelProvider = channelOpt?.dataset?.provider || "meta";
 
       const adAccountId = $("#mapMetaAdAccount")?.value || "";
-      const adAccountName = $("#mapMetaAdAccount")?.selectedOptions?.[0]?.textContent || adAccountId;
+      const adAccountObj = state.allAdAccounts.find((a) => a.id === adAccountId);
+      const adAccountName = adAccountObj?.name || $("#mapMetaAdAccount")?.selectedOptions?.[0]?.textContent || adAccountId;
       const campaignId = $("#mapMetaCampaign")?.value || "";
       const campaignName = $("#mapMetaCampaign")?.selectedOptions?.[0]?.textContent || campaignId;
       const adsetId = $("#mapMetaAdset")?.value || "";
       const adsetName = $("#mapMetaAdset")?.selectedOptions?.[0]?.textContent || adsetId;
-      const automationId = $("#mapMetaAutomation")?.value || null;
+      const automationId = !createAuto ? ($("#mapMetaAutomation")?.value || "") : "";
       const ctaLink = ($("#mapCtaLink")?.value || "").trim();
       const ctaType = $("#mapCtaType")?.value || "LEARN_MORE";
       const autoSponsor = Boolean($("#mapAutoSponsor")?.checked);
 
-      await api("/api/pubblie/mappings", {
+      const metaSrcOpt = $("#mapMetaSource")?.selectedOptions?.[0];
+
+      const res = await api("/api/pubblie/mappings", {
         method: "POST",
         body: JSON.stringify({
           project_id: projectId,
@@ -1106,29 +1823,36 @@ function bindTimelineEvents() {
           automation_id: automationId,
           cta_link: ctaLink,
           cta_type: ctaType,
-          auto_sponsor_on_publish: autoSponsor
+          auto_sponsor_on_publish: autoSponsor,
+          create_automation: createAuto,
+          meta_source_id: createAuto ? metaSourceId : "",
+          meta_source_name: createAuto ? (metaSrcOpt?.textContent || channelName) : "",
+          meta_page_id: createAuto ? (metaSrcOpt?.dataset?.pageId || "") : "",
+          meta_platform: createAuto ? (metaSrcOpt?.dataset?.platform || "") : ""
         })
       });
 
-      showBanner("Mappatura canale Pubblie -> Meta Ads salvata!", "success");
-      await loadPubblieStatusAndData();
+      showBanner(
+        res.createdAutomation
+          ? `Canale collegato e Profilo Automatico "${res.createdAutomation.name}" attivato!`
+          : "Canale Pubblie collegato con successo alla Timeline!",
+        "success"
+      );
+
+      closePubblieModal();
+      await Promise.all([loadPubblieStatusAndData(), loadAutomations(), loadStatusAndKPIs()]);
       await loadTimelineFeed();
     } catch (err) {
-      showBanner(err.message, "error");
+      showPmWizardError(err.message);
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   });
 
-  // Single Post Custom Target Modal
   $("#closePostTargetModalBtn")?.addEventListener("click", closePostTargetModal);
   $("#cancelPostTargetBtn")?.addEventListener("click", closePostTargetModal);
-
-  $("#ptAdAccount")?.addEventListener("change", (e) => {
-    onPtAccountChange(e.target.value);
-  });
-
-  $("#ptCampaign")?.addEventListener("change", (e) => {
-    onPtCampaignChange($("#ptAdAccount")?.value, e.target.value);
-  });
+  $("#ptAdAccount")?.addEventListener("change", (e) => onPtAccountChange(e.target.value));
+  $("#ptCampaign")?.addEventListener("change", (e) => onPtCampaignChange($("#ptAdAccount")?.value, e.target.value));
 
   $("#postTargetForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1137,7 +1861,8 @@ function bindTimelineEvents() {
 
     const item = state.timelineItems.find((i) => i.id === postId);
     const adAccountId = $("#ptAdAccount")?.value || "";
-    const adAccountName = $("#ptAdAccount")?.selectedOptions?.[0]?.textContent || adAccountId;
+    const adAccountObj = state.allAdAccounts.find((a) => a.id === adAccountId);
+    const adAccountName = adAccountObj?.name || $("#ptAdAccount")?.selectedOptions?.[0]?.textContent || adAccountId;
     const campaignId = $("#ptCampaign")?.value || "";
     const campaignName = $("#ptCampaign")?.selectedOptions?.[0]?.textContent || campaignId;
     const adsetId = $("#ptAdset")?.value || "";
@@ -1145,32 +1870,41 @@ function bindTimelineEvents() {
     const ctaLink = ($("#ptCtaLink")?.value || "").trim();
     const ctaType = $("#ptCtaType")?.value || "LEARN_MORE";
 
+    const newCustomTarget = {
+      ad_account_id: adAccountId,
+      ad_account_name: adAccountName,
+      campaign_id: campaignId,
+      campaign_name: campaignName,
+      adset_id: adsetId,
+      adset_name: adsetName,
+      cta_link: ctaLink,
+      cta_type: ctaType
+    };
+
     try {
+      const nextStatus = item?.flowStatus === "EXCLUDED" ? "INCLUDED" : (item?.flowStatus || "INCLUDED");
       await api("/api/timeline/decision", {
         method: "POST",
         body: JSON.stringify({
           postId,
-          status: item?.flowStatus === "EXCLUDED" ? "INCLUDED" : (item?.flowStatus || "INCLUDED"),
-          source: item?.source || "pubblie",
+          status: nextStatus,
+          source: item?.primaryProvider || "pubblie",
           projectId: item?.projectId || "",
           channelId: item?.channelId || "",
           postText: item?.text || "",
           postPermalink: item?.link || "",
-          customTarget: {
-            ad_account_id: adAccountId,
-            ad_account_name: adAccountName,
-            campaign_id: campaignId,
-            campaign_name: campaignName,
-            adset_id: adsetId,
-            adset_name: adsetName,
-            cta_link: ctaLink,
-            cta_type: ctaType
-          }
+          customTarget: newCustomTarget
         })
       });
+
+      if (item) {
+        item.customTarget = newCustomTarget;
+        item.flowStatus = nextStatus;
+      }
       closePostTargetModal();
-      showBanner("Destinazione Meta personalizzata salvata per questo post!", "success");
-      await loadTimelineFeed();
+      renderTimelineStats();
+      renderTimeline();
+      showBanner("Campagna personalizzata salvata per questo post!", "success");
     } catch (err) {
       showBanner(err.message, "error");
     }
@@ -1186,15 +1920,16 @@ function bindTimelineEvents() {
         body: JSON.stringify({
           postId,
           status: item?.flowStatus || "INCLUDED",
-          source: item?.source || "pubblie",
+          source: item?.primaryProvider || "pubblie",
           projectId: item?.projectId || "",
           channelId: item?.channelId || "",
-          customTarget: null
+          resetCustomTarget: true
         })
       });
+      if (item) item.customTarget = null;
       closePostTargetModal();
-      showBanner("Ripristinata la destinazione di default del canale.", "info");
-      await loadTimelineFeed();
+      renderTimeline();
+      showBanner("Ripristinata la campagna predefinita del canale.", "info");
     } catch (err) {
       showBanner(err.message, "error");
     }
@@ -1206,6 +1941,37 @@ async function loadPubblieStatusAndData() {
     const st = await api("/api/pubblie/status");
     state.pubblieStatus = st;
 
+    const dot = $("#pubblieStatusDot");
+    const txt = $("#pubblieStatusText");
+    const connBadge = $("#connPubblieBadge");
+    const discBtn = $("#disconnectPubblieBtn");
+
+    if (st.configured && st.connection?.ok) {
+      if (dot) dot.className = "status-indicator ok";
+      if (txt) txt.textContent = "Connesso";
+      if (connBadge) {
+        connBadge.className = "status-pill SUCCESS";
+        connBadge.textContent = "CONNESSO";
+      }
+      if (discBtn) discBtn.hidden = false;
+    } else if (st.configured) {
+      if (dot) dot.className = "status-indicator err";
+      if (txt) txt.textContent = "Errore chiave";
+      if (connBadge) {
+        connBadge.className = "status-pill ERROR";
+        connBadge.textContent = "ERRORE API KEY";
+      }
+      if (discBtn) discBtn.hidden = false;
+    } else {
+      if (dot) dot.className = "status-indicator";
+      if (txt) txt.textContent = "Opzionale";
+      if (connBadge) {
+        connBadge.className = "status-pill WARNING";
+        connBadge.textContent = "NON COLLEGATO";
+      }
+      if (discBtn) discBtn.hidden = true;
+    }
+
     const [projRes, mapRes] = await Promise.all([
       st.configured ? api("/api/pubblie/projects").catch(() => ({ data: [], archivedProjectIds: [] })) : Promise.resolve({ data: [], archivedProjectIds: [] }),
       api("/api/pubblie/mappings").catch(() => ({ data: [] }))
@@ -1215,54 +1981,19 @@ async function loadPubblieStatusAndData() {
     state.archivedProjectIds = projRes.archivedProjectIds || [];
     state.pubblieMappings = mapRes.data || [];
 
-    const activeProjectsCount = state.pubblieProjects.filter((p) => !state.archivedProjectIds.includes(p.id)).length;
-    const mappingsCount = state.pubblieMappings.length;
-
-    const dot = $("#pubblieStatusDot");
-    const txt = $("#pubblieStatusText");
-    const tlBadge = $("#tlPubblieConnBadge");
-    const modalDot = $("#pubblieModalDot");
-    const modalState = $("#pubblieModalConnState");
-    const modalMeta = $("#pubblieModalConnMeta");
-
-    if (st.configured && st.connection?.ok) {
-      const userName = st.connection.user?.name || "Account Pubblie";
-      if (dot) dot.className = "status-indicator ok";
-      if (txt) txt.textContent = "Connesso";
-      if (tlBadge) {
-        tlBadge.className = "tl-pubblie-status-pill connected";
-        tlBadge.textContent = `Pubblie Connesso · ${activeProjectsCount} progetti attivi · ${mappingsCount} canali mappati`;
-      }
-      if (modalDot) modalDot.className = "status-indicator ok";
-      if (modalState) modalState.textContent = `Connesso a Pubblie (${userName})`;
-      if (modalMeta) {
-        modalMeta.textContent = `Chiave attiva: ${st.keyPreview || "Configurata"} · ${activeProjectsCount} progetti visibili su ${state.pubblieProjects.length} totali · ${mappingsCount} canali Meta mappati`;
-      }
-    } else if (st.configured) {
-      if (dot) dot.className = "status-indicator err";
-      if (txt) txt.textContent = "Errore API Key";
-      if (tlBadge) {
-        tlBadge.className = "tl-pubblie-status-pill error";
-        tlBadge.textContent = "Pubblie: Errore verifica API Key";
-      }
-      if (modalDot) modalDot.className = "status-indicator err";
-      if (modalState) modalState.textContent = "Errore di connessione a Pubblie";
-      if (modalMeta) modalMeta.textContent = st.connection?.error || "Verifica che la chiave API Pubblie sia valida.";
-    } else {
-      if (dot) dot.className = "status-indicator";
-      if (txt) txt.textContent = "Non configurato";
-      if (tlBadge) {
-        tlBadge.className = "tl-pubblie-status-pill";
-        tlBadge.textContent = "Pubblie non collegato";
-      }
-      if (modalDot) modalDot.className = "status-indicator";
-      if (modalState) modalState.textContent = "Pubblie non ancora collegato";
-      if (modalMeta) modalMeta.textContent = "Inserisci la tua API Key qui sotto per importare il calendario editoriale.";
+    if ($("#pmMappingsCount")) $("#pmMappingsCount").textContent = String(state.pubblieMappings.length);
+    const openBtn = $("#openPubblieModalBtn");
+    if (openBtn) {
+      openBtn.textContent = state.pubblieMappings.length
+        ? `Canali Collegati (${state.pubblieMappings.length})`
+        : "+ Collega Canale Timeline";
     }
 
     populatePubblieProjectSelectors();
     renderPubblieMappingsTable();
     renderPubblieProjectsVisibilityTable();
+    updatePubblieModalKeyGate();
+    updateOnboardingUI();
   } catch (err) {
     console.warn("Pubblie status error:", err.message);
   }
@@ -1271,29 +2002,22 @@ async function loadPubblieStatusAndData() {
 function populatePubblieProjectSelectors() {
   const filterSel = $("#tlFilterProject");
   const mapSel = $("#mapPubblieProject");
-
   const activeProjects = state.pubblieProjects.filter((p) => !state.archivedProjectIds.includes(p.id));
 
   if (filterSel) {
     const curr = filterSel.value;
-    filterSel.innerHTML = `<option value="">Tutti i Progetti Attivi (${activeProjects.length})</option>` +
+    filterSel.innerHTML = `<option value="">Tutti i Clienti / Progetti (${activeProjects.length})</option>` +
       activeProjects.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}${p.teamName ? ` (${escapeHtml(p.teamName)})` : ""}</option>`).join("");
-    if (curr && activeProjects.some((p) => p.id === curr)) {
-      filterSel.value = curr;
-    }
+    if (curr && activeProjects.some((p) => p.id === curr)) filterSel.value = curr;
   }
 
   if (mapSel) {
     const curr = mapSel.value;
     mapSel.innerHTML = activeProjects.length
       ? activeProjects.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}${p.teamName ? ` (${escapeHtml(p.teamName)})` : ""}</option>`).join("")
-      : `<option value="">Nessun progetto Pubblie attivo</option>`;
-    if (curr && activeProjects.some((p) => p.id === curr)) {
-      mapSel.value = curr;
-    }
-    if (mapSel.value) {
-      loadProjectChannelsForMapping(mapSel.value);
-    }
+      : `<option value="">Nessun progetto Pubblie disponibile</option>`;
+    if (curr && activeProjects.some((p) => p.id === curr)) mapSel.value = curr;
+    if (mapSel.value) loadProjectChannelsForMapping(mapSel.value);
   }
 }
 
@@ -1305,7 +2029,6 @@ async function loadProjectChannelsForMapping(projectId, preferredChannelId = "")
   try {
     const res = await api(`/api/pubblie/projects/${encodeURIComponent(projectId)}/channels`);
     const allChannels = res.data || [];
-    // Filtra rigorosamente solo canali Facebook e Instagram (mai mostrare Twitter, TikTok, LinkedIn, GMB, YouTube)
     const metaChannels = allChannels.filter((c) => {
       if (typeof c.isMetaCompatible === "boolean") return c.isMetaCompatible;
       const prov = (c.provider || "").toLowerCase();
@@ -1316,11 +2039,11 @@ async function loadProjectChannelsForMapping(projectId, preferredChannelId = "")
     if (hintEl) {
       hintEl.textContent = metaChannels.length
         ? `Canali Meta disponibili: ${metaChannels.length}${hiddenNonMetaCount > 0 ? ` (${hiddenNonMetaCount} canali non-Meta nascosti in automatico)` : ""}.`
-        : "Nessun canale Facebook o Instagram trovato in questo progetto Pubblie.";
+        : "Nessun canale Facebook o Instagram trovato in questo progetto.";
     }
 
     if (!metaChannels.length) {
-      chSel.innerHTML = `<option value="">Nessun canale Facebook o Instagram presente nel progetto</option>`;
+      chSel.innerHTML = `<option value="">Nessun canale Facebook o Instagram in questo progetto</option>`;
       return;
     }
 
@@ -1333,48 +2056,9 @@ async function loadProjectChannelsForMapping(projectId, preferredChannelId = "")
     if (preferredChannelId && metaChannels.some((c) => c.id === preferredChannelId)) {
       chSel.value = preferredChannelId;
     }
-
     await autoSuggestMetaTargetForSelectedChannel();
   } catch {
     chSel.innerHTML = `<option value="">Errore caricamento canali</option>`;
-  }
-}
-
-async function autoSuggestMetaTargetForSelectedChannel() {
-  const projectId = $("#mapPubblieProject")?.value || "";
-  const channelId = $("#mapPubblieChannel")?.value || "";
-  const channelOpt = $("#mapPubblieChannel")?.selectedOptions?.[0];
-  const provider = (channelOpt?.dataset?.provider || "").toLowerCase();
-  if (!projectId || !channelId) return;
-
-  // 1. Check if there is already a saved mapping for this channel
-  const existing = state.pubblieMappings.find((m) => m.project_id === projectId && m.channel_id === channelId);
-  if (existing) {
-    if ($("#mapMetaAdAccount") && existing.ad_account_id) {
-      $("#mapMetaAdAccount").value = existing.ad_account_id;
-      await onMapMetaAccountChange(existing.ad_account_id, existing.campaign_id, existing.adset_id);
-    }
-    if ($("#mapMetaAutomation")) $("#mapMetaAutomation").value = existing.automation_id || "";
-    if ($("#mapCtaLink")) $("#mapCtaLink").value = existing.cta_link || "";
-    if ($("#mapCtaType") && existing.cta_type) $("#mapCtaType").value = existing.cta_type;
-    if ($("#mapAutoSponsor")) $("#mapAutoSponsor").checked = Boolean(existing.auto_sponsor_on_publish);
-    return;
-  }
-
-  // 2. Otherwise suggest from matching Meta Automation
-  const projObj = state.pubblieProjects.find((p) => p.id === projectId);
-  const projName = (projObj?.name || "").toLowerCase().trim();
-  const targetPlat = provider.includes("insta") ? "instagram" : "facebook";
-  const matchedAuto = state.automations.find((a) => {
-    if ((a.platform || "").toLowerCase() !== targetPlat) return false;
-    const hay = `${a.name || ""} ${a.source_name || ""} ${a.campaign_name || ""}`.toLowerCase();
-    return projName && hay.includes(projName);
-  });
-
-  if (matchedAuto && $("#mapMetaAdAccount")) {
-    $("#mapMetaAdAccount").value = matchedAuto.ad_account_id;
-    await onMapMetaAccountChange(matchedAuto.ad_account_id, matchedAuto.campaign_id, matchedAuto.adset_id);
-    if ($("#mapMetaAutomation")) $("#mapMetaAutomation").value = matchedAuto.id;
   }
 }
 
@@ -1419,7 +2103,7 @@ async function onMapMetaCampaignChange(accountId, campaignId, preferredAdsetId =
 function populateAutomationLinkSelect() {
   const sel = $("#mapMetaAutomation");
   if (!sel) return;
-  sel.innerHTML = `<option value="">Nessuna (solo mappatura Timeline)</option>` +
+  sel.innerHTML = `<option value="">Nessuno (solo visualizzazione Timeline)</option>` +
     state.automations.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (${escapeHtml(a.platform)})</option>`).join("");
 }
 
@@ -1428,31 +2112,27 @@ function renderPubblieMappingsTable() {
   if (!tbody) return;
 
   if (!state.pubblieMappings.length) {
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color: var(--text-muted);">Nessuna mappatura configurata. Clicca su "Sincronizza Canali da Automazioni" sopra per configurarle in 1 click.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color: var(--text-muted);">Nessun canale collegato. Usa "+ Collega Canale (Guidato)" o clicca su "Sincronizza in 1-Click dai Profili".</td></tr>`;
     return;
   }
 
   tbody.innerHTML = state.pubblieMappings.map((m) => `
     <tr>
       <td>
-        <strong>${escapeHtml(m.project_name)}</strong><br>
-        <small style="color: var(--text-secondary);">[${escapeHtml((m.channel_provider || "").toUpperCase())}] ${escapeHtml(m.channel_name)}</small>
+        <strong style="color: var(--text-primary);">${escapeHtml(m.project_name)}</strong><br>
+        <small>[${escapeHtml((m.channel_provider || "").toUpperCase())}] ${escapeHtml(m.channel_name)}</small>
       </td>
       <td>
-        <strong>${escapeHtml(m.campaign_name || m.campaign_id)}</strong><br>
-        <small style="color: var(--text-muted);">${escapeHtml(m.ad_account_name || m.ad_account_id)}</small>
-      </td>
-      <td>
-        <strong>${escapeHtml(m.adset_name || m.adset_id)}</strong>
-        ${m.cta_link ? `<br><small style="color: var(--neon);">CTA: ${escapeHtml(m.cta_link)}</small>` : ""}
+        <strong style="color: var(--text-primary);">${escapeHtml(m.campaign_name || m.campaign_id)}</strong> &rarr; ${escapeHtml(m.adset_name || m.adset_id)}<br>
+        <small>${escapeHtml(m.ad_account_name || m.ad_account_id)}${m.cta_link ? ` &middot; CTA: ${escapeHtml(m.cta_link)}` : ""}</small>
       </td>
       <td>
         <span class="status-pill ${m.auto_sponsor_on_publish ? "SUCCESS" : "WARNING"}">
-          ${m.auto_sponsor_on_publish ? "INCLUSO" : "ESCLUSO"}
+          ${m.auto_sponsor_on_publish ? "DA SPONSORIZZARE" : "ESCLUSO"}
         </span>
       </td>
       <td>
-        <button class="btn btn-danger-ghost btn-xs js-del-mapping" data-id="${escapeHtml(m.id)}" type="button">Rimuovi</button>
+        <button class="btn btn-danger-ghost btn-xs js-del-mapping" data-id="${escapeHtml(m.id)}" type="button">Scollega</button>
       </td>
     </tr>
   `).join("");
@@ -1483,7 +2163,7 @@ function renderPubblieProjectsVisibilityTable() {
     const isArchived = state.archivedProjectIds.includes(p.id);
     return `
       <tr>
-        <td><strong>${escapeHtml(p.name)}</strong></td>
+        <td><strong style="color: var(--text-primary);">${escapeHtml(p.name)}</strong></td>
         <td>${escapeHtml(p.teamName || "-")}</td>
         <td>
           <span class="status-pill ${isArchived ? "WARNING" : "SUCCESS"}">
@@ -1492,7 +2172,7 @@ function renderPubblieProjectsVisibilityTable() {
         </td>
         <td>
           <button class="btn btn-secondary btn-xs js-toggle-proj-vis" data-id="${escapeHtml(p.id)}" type="button">
-            ${isArchived ? "Mostra nella Timeline" : "Nascondi"}
+            ${isArchived ? "Mostra" : "Nascondi"}
           </button>
         </td>
       </tr>
@@ -1522,14 +2202,18 @@ function renderPubblieProjectsVisibilityTable() {
   });
 }
 
-function openPubblieModal(projectId = "", channelId = "") {
+async function openPubblieModal(preselect = null) {
   const modal = $("#pubblieModal");
-  if (modal) modal.hidden = false;
-  const cleanProjId = typeof projectId === "string" ? projectId.trim() : "";
-  const cleanChanId = typeof channelId === "string" ? channelId.trim() : "";
-  if (cleanProjId && $("#mapPubblieProject")) {
-    $("#mapPubblieProject").value = cleanProjId;
-    loadProjectChannelsForMapping(cleanProjId, cleanChanId);
+  if (!modal) return;
+  modal.hidden = false;
+
+  updatePubblieModalKeyGate();
+  setPubblieModalTab("pmTabWizard");
+  setPmWizardStep(1);
+
+  if (preselect?.projectId && $("#mapPubblieProject")) {
+    $("#mapPubblieProject").value = preselect.projectId;
+    await loadProjectChannelsForMapping(preselect.projectId, preselect.channelId || "");
   }
 }
 
@@ -1538,6 +2222,9 @@ function closePubblieModal() {
   if (modal) modal.hidden = true;
 }
 
+// ============================================================================
+// Timeline Feed Loading, Optimistic Updates & Rendering
+// ============================================================================
 async function loadTimelineFeed() {
   const spinner = $("#refreshTimelineSpinner");
   if (spinner) spinner.hidden = false;
@@ -1545,21 +2232,16 @@ async function loadTimelineFeed() {
   try {
     const projectId = $("#tlFilterProject")?.value || "";
     const platform = $("#tlFilterPlatform")?.value || "meta";
-    const status = $("#tlFilterStatus")?.value || "";
+    const days = $("#tlFilterDays")?.value || "30";
 
-    const qs = new URLSearchParams({
-      projectId,
-      platform,
-      status,
-      days: "30"
-    });
-
+    const qs = new URLSearchParams({ projectId, platform, days });
     const res = await api(`/api/timeline/feed?${qs.toString()}`);
+
     state.timelineItems = res.data || [];
-    state.timelineStats = res.stats || state.timelineStats;
     if (res.mappings) state.pubblieMappings = res.mappings;
 
     renderTimelineStats();
+    renderUnmappedChannelsBanner();
     renderTimeline();
   } catch (err) {
     showBanner(`Errore caricamento Timeline: ${err.message}`, "error");
@@ -1569,79 +2251,158 @@ async function loadTimelineFeed() {
 }
 
 function renderTimelineStats() {
-  const st = state.timelineStats || {};
-  const badge = $("#badgeTimelineCount");
-  if (badge) badge.textContent = String(st.total || st.upcomingCount || 0);
+  const items = state.timelineItems;
+  const total = items.length;
+  const included = items.filter((i) => i.flowStatus === "INCLUDED").length;
+  const excluded = items.filter((i) => i.flowStatus === "EXCLUDED").length;
+  const published = items.filter((i) => !i.isFuture).length;
+  const sponsored = items.filter((i) => i.flowStatus === "SPONSORED").length;
 
-  if ($("#tlStatTotal")) $("#tlStatTotal").textContent = String(st.total ?? state.timelineItems.length ?? 0);
-  if ($("#tlStatUpcoming")) $("#tlStatUpcoming").textContent = String(st.upcomingCount || 0);
-  if ($("#tlStatIncluded")) $("#tlStatIncluded").textContent = String(st.includedCount || 0);
-  if ($("#tlStatExcluded")) $("#tlStatExcluded").textContent = String(st.excludedCount || 0);
-  if ($("#tlStatSponsored")) $("#tlStatSponsored").textContent = String(st.sponsoredCount || 0);
+  if ($("#badgeTimelineCount")) $("#badgeTimelineCount").textContent = String(total);
+  if ($("#tlPillAll")) $("#tlPillAll").textContent = String(total);
+  if ($("#tlPillIncluded")) $("#tlPillIncluded").textContent = String(included);
+  if ($("#tlPillExcluded")) $("#tlPillExcluded").textContent = String(excluded);
+  if ($("#tlPillPublished")) $("#tlPillPublished").textContent = String(published);
+  if ($("#tlPillSponsored")) $("#tlPillSponsored").textContent = String(sponsored);
 }
 
-function stripAnyEmoji(str = "") {
-  return String(str || "")
-    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "")
-    .replace(/\s{2,}/g, " ")
-    .trim();
+function renderUnmappedChannelsBanner() {
+  const banner = $("#unmappedChannelsBanner");
+  const chipsEl = $("#unmappedChannelsChips");
+  if (!banner || !chipsEl) return;
+
+  const unmappedMap = new Map();
+  state.timelineItems.forEach((item) => {
+    if (!item.mapping && !item.customTarget && item.projectId) {
+      const key = `${item.projectId}::${item.channelId || item.channelName}`;
+      if (!unmappedMap.has(key)) {
+        unmappedMap.set(key, {
+          projectId: item.projectId,
+          channelId: item.channelId || "",
+          label: `${item.platform === "Instagram" ? "IG" : "FB"} · ${item.channelName}`
+        });
+      }
+    }
+  });
+
+  if (unmappedMap.size === 0) {
+    banner.hidden = true;
+    return;
+  }
+
+  banner.hidden = false;
+  chipsEl.innerHTML = Array.from(unmappedMap.values()).slice(0, 5).map((ch) => `
+    <button type="button" class="unmapped-chip-btn js-quick-map-ch" data-project="${escapeHtml(ch.projectId)}" data-channel="${escapeHtml(ch.channelId)}">
+      + Collega ${escapeHtml(ch.label)}
+    </button>
+  `).join("");
+
+  chipsEl.querySelectorAll(".js-quick-map-ch").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openPubblieModal({ projectId: btn.dataset.project, channelId: btn.dataset.channel });
+    });
+  });
+}
+
+function getVisibleTimelineItems() {
+  const search = ($("#tlSearchInput")?.value || "").toLowerCase().trim();
+  const statusFilter = state.tlStatusFilter || "";
+
+  return state.timelineItems.filter((item) => {
+    const plat = (item.platform || "").toLowerCase();
+    if (plat !== "facebook" && plat !== "instagram") return false;
+    if (statusFilter === "PUBLISHED") {
+      if (item.isFuture) return false;
+    } else if (statusFilter === "FUTURE") {
+      if (!item.isFuture) return false;
+    } else if (statusFilter) {
+      if (item.flowStatus !== statusFilter) return false;
+    }
+    if (search) {
+      const hay = `${item.text || ""} ${item.projectName || ""} ${item.channelName || ""} ${item.platform || ""}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
 }
 
 function renderTimeline() {
   const container = $("#timelineFlowContainer");
+  const toolbar = $("#timelineToolbar");
   if (!container) return;
 
-  const search = ($("#tlSearchInput")?.value || "").toLowerCase().trim();
-  const filtered = state.timelineItems.filter((item) => {
-    const plat = (item.platform || "").toLowerCase();
-    if (plat !== "facebook" && plat !== "instagram") return false;
-    if (!search) return true;
-    const hay = `${item.text || ""} ${item.projectName || ""} ${item.channelName || ""} ${item.platform || ""}`.toLowerCase();
-    return hay.includes(search);
-  });
+  if (!state.pubblieStatus?.configured) {
+    if (toolbar) toolbar.hidden = true;
+    container.innerHTML = `
+      <div class="empty-box">
+        <span class="badge-pill">TIMELINE POST PROGRAMMATI</span>
+        <h3>Collega Pubblie.io per vedere i post in uscita</h3>
+        <p>Incolla la tua Personal API Key di Pubblie per visualizzare il calendario editoriale e decidere con un click quali post sponsorizzare alle 18:00 e quali saltare.</p>
+        <div class="copy-input-group" style="max-width: 460px; margin: 0 auto;">
+          <input id="inlineTimelinePubblieKey" type="password" placeholder="pb_live_xxxxxxxxxxxxxxxx...">
+          <button class="btn btn-primary btn-sm" id="inlineTimelineSaveKeyBtn" type="button">Connetti Pubblie</button>
+        </div>
+      </div>
+    `;
+    $("#inlineTimelineSaveKeyBtn")?.addEventListener("click", () => {
+      savePubblieApiKeyFromInput("#inlineTimelinePubblieKey", "#inlineTimelineSaveKeyBtn");
+    });
+    return;
+  }
+
+  if (toolbar) toolbar.hidden = false;
+  const filtered = getVisibleTimelineItems();
 
   if (!filtered.length) {
     container.innerHTML = `
       <div class="empty-box">
-        <h3 style="margin: 0 0 6px; color: var(--text-primary);">Nessun Post Facebook o Instagram in programma per i filtri selezionati</h3>
-        <p style="margin: 0;">Tutti i contenuti in formato Storia, Reel o appartenenti a canali non-Meta vengono nascosti automaticamente. Cambia filtro o verifica i progetti attivi in Collegamento Pubblie.</p>
+        <h3>Nessun post in programma per i filtri attuali</h3>
+        <p>Storie, Reel e canali non-Meta vengono filtrati in automatico. Prova a cambiare filtro (es. "Tutti" o "Prossimi 60 giorni").</p>
       </div>
     `;
     return;
   }
 
-  // Group chronologically by calendar day
   const groups = new Map();
   filtered.forEach((item) => {
-    const dt = new Date(item.effectiveDate);
-    const dayKey = isNaN(dt.getTime()) ? "Senza Data" : dt.toISOString().slice(0, 10);
+    const dayKey = getLocalDayKey(item.effectiveDate);
     if (!groups.has(dayKey)) groups.set(dayKey, []);
     groups.get(dayKey).push(item);
   });
 
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const tomorrowIso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const now = new Date();
+  const todayKey = getLocalDayKey(now);
+  const tomorrowKey = getLocalDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
 
   container.innerHTML = Array.from(groups.entries()).map(([dayKey, dayItems]) => {
+    const parsedDay = parseLocalDayKey(dayKey);
+    const isToday = dayKey === todayKey;
     let dayLabel = dayKey;
-    if (dayKey === todayIso) {
-      dayLabel = "Oggi, " + new Date(dayKey).toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" });
-    } else if (dayKey === tomorrowIso) {
-      dayLabel = "Domani, " + new Date(dayKey).toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" });
-    } else if (dayKey !== "Senza Data") {
-      dayLabel = new Date(dayKey).toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+
+    if (isToday && parsedDay) {
+      dayLabel = "Oggi — " + parsedDay.toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" });
+    } else if (dayKey === tomorrowKey && parsedDay) {
+      dayLabel = "Domani — " + parsedDay.toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" });
+    } else if (parsedDay) {
+      dayLabel = parsedDay.toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
     }
 
-    const dayIncluded = dayItems.filter((x) => x.flowStatus === "INCLUDED").length;
+    const hasEditable = dayItems.some((i) => i.flowStatus !== "SPONSORED");
+    const dayIncluded = dayItems.filter((i) => i.flowStatus === "INCLUDED").length;
 
     return `
-      <div class="timeline-day-group">
+      <div class="timeline-day-group" data-day="${escapeHtml(dayKey)}">
         <div class="timeline-day-header">
           <div class="timeline-day-left">
-            <span class="timeline-day-dot"></span>
-            <span class="timeline-day-title">${escapeHtml(dayLabel)}</span>
+            <span class="timeline-day-badge ${isToday ? "is-today" : ""}">${escapeHtml(dayLabel)}</span>
+            <span class="timeline-day-count">${dayItems.length} post &middot; ${dayIncluded} da sponsorizzare</span>
           </div>
-          <span class="timeline-day-count">${dayItems.length} post Feed · ${dayIncluded} inclusi nel Flow</span>
+          ${hasEditable ? `
+            <div class="timeline-day-actions">
+              <button type="button" class="btn btn-ghost btn-xs js-day-bulk" data-day="${escapeHtml(dayKey)}" data-status="INCLUDED">Includi giorno</button>
+              <button type="button" class="btn btn-ghost btn-xs js-day-bulk" data-day="${escapeHtml(dayKey)}" data-status="EXCLUDED">Escludi giorno</button>
+            </div>
+          ` : ""}
         </div>
         <div class="timeline-day-list">
           ${dayItems.map((item) => renderTimelineRow(item)).join("")}
@@ -1650,31 +2411,17 @@ function renderTimeline() {
     `;
   }).join("");
 
-  // Bind Timeline Row Actions
-  container.querySelectorAll(".js-tl-toggle").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.id;
-      const nextStatus = btn.dataset.next;
-      const item = state.timelineItems.find((i) => i.id === id);
-      try {
-        await api("/api/timeline/decision", {
-          method: "POST",
-          body: JSON.stringify({
-            postId: id,
-            status: nextStatus,
-            source: item?.source || "pubblie",
-            projectId: item?.projectId || "",
-            channelId: item?.channelId || "",
-            customTarget: item?.customTarget || null,
-            postText: item?.text || "",
-            postPermalink: item?.link || ""
-          })
-        });
-        await loadTimelineFeed();
-      } catch (err) {
-        showBanner(err.message, "error");
-      }
+  container.querySelectorAll(".js-day-bulk").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const dayKey = btn.dataset.day;
+      const nextStatus = btn.dataset.status;
+      const dayItems = filtered.filter((i) => getLocalDayKey(i.effectiveDate) === dayKey);
+      bulkUpdateTimelineItems(dayItems, nextStatus);
     });
+  });
+
+  container.querySelectorAll(".js-tl-toggle").forEach((btn) => {
+    btn.addEventListener("click", () => toggleTimelineItemStatus(btn.dataset.id));
   });
 
   container.querySelectorAll(".js-tl-custom-target").forEach((btn) => {
@@ -1687,7 +2434,7 @@ function renderTimeline() {
   container.querySelectorAll(".js-tl-open-mapping").forEach((btn) => {
     btn.addEventListener("click", () => {
       const item = state.timelineItems.find((i) => i.id === btn.dataset.id);
-      openPubblieModal(item?.projectId || "", item?.channelId || "");
+      openPubblieModal({ projectId: item?.projectId, channelId: item?.channelId });
     });
   });
 
@@ -1696,83 +2443,58 @@ function renderTimeline() {
   });
 }
 
-function getThumbUrl(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== "string") return "";
-  const trimmed = rawUrl.trim();
-  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return trimmed;
-  return `https://wsrv.nl/?url=${encodeURIComponent(trimmed)}&w=96&h=96&fit=cover&q=70&output=webp`;
-}
-
 function renderTimelineRow(item) {
   const isIg = item.platform === "Instagram";
-  const platformName = isIg ? "Instagram" : "Facebook";
-  const platformClass = isIg ? "plat-ig" : "plat-fb";
+  const isSponsored = item.flowStatus === "SPONSORED";
+  const isExcluded = item.flowStatus === "EXCLUDED";
 
-  const statusClass = item.flowStatus === "SPONSORED"
+  const statusClass = isSponsored
     ? "status-sponsored"
-    : item.flowStatus === "EXCLUDED"
+    : isExcluded
       ? "status-excluded"
       : "status-included";
-
-  const statusLabel = item.flowStatus === "SPONSORED"
-    ? "Sponsorizzato"
-    : item.flowStatus === "EXCLUDED"
-      ? "Escluso dal Flow"
-      : "Incluso nel Flow";
-
-  const pubStateLabel = item.isFuture ? "Programmato" : "Pubblicato";
-  const pubStateClass = item.isFuture ? "pub-scheduled" : "pub-live";
 
   const target = item.customTarget || item.mapping;
   const imgUrl = item.images?.[0] || "";
   const thumbUrl = getThumbUrl(imgUrl);
-  const cleanCopy = stripAnyEmoji(item.text || "") || "(Post senza testo)";
+  const cleanCopy = stripAnyEmoji(item.text || "") || "(Post con solo immagine)";
 
   let targetHtml = "";
   if (target) {
+    const isCustom = Boolean(item.customTarget);
     targetHtml = `
-      <div class="tl-target-header">
-        <span class="tl-target-label">Destinazione Meta Ads</span>
-        ${item.customTarget ? `<span class="tl-target-custom-tag">Personalizzato</span>` : ""}
-      </div>
-      <div class="auto-line-primary" title="${escapeHtml(target.campaign_name || target.campaign_id)}">
-        ${escapeHtml(target.campaign_name || target.campaign_id)}
-      </div>
-      <div class="meta-inline">
-        <span>AdSet: <strong>${escapeHtml(target.adset_name || target.adset_id)}</strong></span>
-      </div>
+      <button type="button" class="tl-target-chip ${isCustom ? "is-custom" : ""} js-tl-custom-target" data-id="${escapeHtml(item.id)}" title="Clicca per cambiare campagna a questo singolo post">
+        <strong>${escapeHtml(target.campaign_name || target.campaign_id)}</strong>
+        <small>${isCustom ? "Target post: " : ""}${escapeHtml(target.adset_name || target.adset_id)} &middot; Modifica</small>
+      </button>
     `;
   } else {
     targetHtml = `
-      <div class="tl-target-unmapped">
-        <div>
-          <strong>Canale non associato</strong>
-          <div class="meta-inline">Seleziona campagna e AdSet per questo canale</div>
-        </div>
-        <button class="btn btn-secondary btn-xs js-tl-open-mapping" data-id="${escapeHtml(item.id)}" type="button">Associa Canale</button>
-      </div>
+      <button type="button" class="unmapped-chip-btn js-tl-open-mapping" data-id="${escapeHtml(item.id)}">
+        + Collega Canale a Meta Ads
+      </button>
     `;
   }
 
   return `
-    <article class="tl-post-row ${statusClass}" data-id="${escapeHtml(item.id)}">
-      <div class="tl-col-meta">
-        <div class="tl-time-box">
+    <article class="tl-card ${statusClass}" data-id="${escapeHtml(item.id)}">
+      <div class="tl-card-time">
+        <div class="tl-time-row">
           <span class="tl-time-val">${escapeHtml(formatTimeShort(item.effectiveDate))}</span>
-          <span class="tl-pub-badge ${pubStateClass}">${pubStateLabel}</span>
-          <span class="tl-plat-tag ${platformClass}">${escapeHtml(platformName)}</span>
+          <span class="platform-tag ${isIg ? "ig" : "fb"}">${isIg ? "IG" : "FB"}</span>
+          <span class="tl-live-dot ${item.isFuture ? "" : "is-live"}">${item.isFuture ? "PROGR." : "USCITO"}</span>
         </div>
         <div class="tl-channel-title" title="${escapeHtml(item.channelName)}">${escapeHtml(item.channelName)}</div>
-        <div class="meta-inline">
-          <span>${escapeHtml(item.projectName)}</span>
-          ${item.link ? `<span aria-hidden="true">&middot;</span><a href="${escapeHtml(item.link)}" target="_blank" rel="noopener noreferrer" class="tl-post-ext-link">Vedi post</a>` : ""}
+        <div class="tl-project-sub" title="${escapeHtml(item.projectName)}">
+          ${escapeHtml(item.projectName)}
+          ${item.link ? ` &middot; <a href="${escapeHtml(item.link)}" target="_blank" rel="noopener noreferrer" class="tl-ext-link">Vedi</a>` : ""}
         </div>
       </div>
 
-      <div class="tl-col-content">
-        <div class="tl-thumb" style="width:48px;height:48px;min-width:48px;max-width:48px;overflow:hidden;border-radius:6px;flex-shrink:0;">
+      <div class="tl-card-body">
+        <div class="tl-thumb">
           ${imgUrl
-            ? `<img src="${escapeHtml(thumbUrl)}" data-orig="${escapeHtml(imgUrl)}" width="48" height="48" style="width:48px;height:48px;min-width:48px;max-width:48px;object-fit:cover;display:block;" alt="Anteprima" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="if(this.dataset.orig && this.src !== this.dataset.orig){this.src = this.dataset.orig;}else{this.style.display='none';}">`
+            ? `<img src="${escapeHtml(thumbUrl)}" data-orig="${escapeHtml(imgUrl)}" width="50" height="50" alt="Anteprima" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="if(this.dataset.orig && this.src !== this.dataset.orig){this.src = this.dataset.orig;}else{this.style.display='none';}">`
             : `<span class="tl-thumb-placeholder">POST</span>`}
         </div>
         <div class="tl-text-wrap">
@@ -1782,60 +2504,97 @@ function renderTimelineRow(item) {
         </div>
       </div>
 
-      <div class="tl-col-target">
+      <div class="tl-card-target">
         ${targetHtml}
       </div>
 
-      <div class="tl-col-actions">
-        <span class="tl-flow-status-label ${statusClass}">${statusLabel}</span>
-        ${item.flowStatus !== "SPONSORED" ? `
-          <div class="tl-action-btns">
-            ${item.flowStatus === "INCLUDED"
-              ? `<button class="btn btn-ghost btn-xs js-tl-toggle" data-id="${escapeHtml(item.id)}" data-next="EXCLUDED" type="button">Escludi</button>`
-              : `<button class="btn btn-primary btn-xs js-tl-toggle" data-id="${escapeHtml(item.id)}" data-next="INCLUDED" type="button">Includi</button>`
-            }
-            <button class="btn btn-secondary btn-xs js-tl-custom-target" data-id="${escapeHtml(item.id)}" type="button" title="Scegli Campagna e Gruppo Inserzioni per questo post">
-              Target Ads
-            </button>
-          </div>
-          ${!item.isFuture ? `
-            <button class="btn btn-primary btn-xs btn-block js-tl-sponsor-now" data-id="${escapeHtml(item.id)}" type="button">
+      <div class="tl-card-control">
+        ${isSponsored ? `
+          <span class="flow-sponsored-badge" title="Ad ID: ${escapeHtml(item.adId || "Attiva")}">
+            ✓ Sponsorizzato
+          </span>
+        ` : `
+          ${!item.isFuture && target ? `
+            <button type="button" class="btn btn-secondary btn-xs js-tl-sponsor-now" data-id="${escapeHtml(item.id)}" title="Il post e gia uscito: crea subito l'inserzione su Meta">
               Sponsorizza Ora
             </button>
-          ` : `
-            <span class="tl-scheduled-note">Auto-sponsor alle 18:00 dopo uscita</span>
-          `}
-        ` : `
-          <div class="meta-inline">
-            Ad ID: ${escapeHtml(item.adId || "Attiva")}
-          </div>
+          ` : ""}
+          <button type="button" class="flow-toggle-btn ${isExcluded ? "is-excluded" : "is-included"} js-tl-toggle" data-id="${escapeHtml(item.id)}" title="Clicca per includere o escludere dalla sponsorizzazione automatica">
+            ${isExcluded ? "✕ Escluso" : "✓ Sponsorizza"}
+          </button>
         `}
       </div>
     </article>
   `;
 }
 
-async function bulkUpdateTimelineStatus(status) {
-  const eligibleIds = state.timelineItems
-    .filter((i) => i.flowStatus !== "SPONSORED")
-    .map((i) => i.id);
+async function toggleTimelineItemStatus(itemId) {
+  const item = state.timelineItems.find((i) => i.id === itemId);
+  if (!item || item.flowStatus === "SPONSORED") return;
 
-  if (!eligibleIds.length) {
-    showBanner("Nessun post aggiornabile nella vista corrente.", "info");
+  const prevStatus = item.flowStatus;
+  const nextStatus = prevStatus === "INCLUDED" ? "EXCLUDED" : "INCLUDED";
+
+  item.flowStatus = nextStatus;
+  renderTimelineStats();
+  renderTimeline();
+
+  try {
+    await api("/api/timeline/decision", {
+      method: "POST",
+      body: JSON.stringify({
+        postId: item.id,
+        status: nextStatus,
+        source: item.primaryProvider || "pubblie",
+        projectId: item.projectId || "",
+        channelId: item.channelId || "",
+        postText: item.text || "",
+        postPermalink: item.link || ""
+      })
+    });
+  } catch (err) {
+    item.flowStatus = prevStatus;
+    renderTimelineStats();
+    renderTimeline();
+    showBanner(err.message, "error");
+  }
+}
+
+async function bulkUpdateTimelineItems(targetList, status) {
+  const eligible = (targetList || []).filter((i) => i.flowStatus !== "SPONSORED" && i.flowStatus !== status);
+  if (!eligible.length) {
+    showBanner("Tutti i post selezionati sono gia in questo stato.", "info");
     return;
   }
+
+  const prevMap = new Map(eligible.map((i) => [i.id, i.flowStatus]));
+  eligible.forEach((i) => { i.flowStatus = status; });
+  renderTimelineStats();
+  renderTimeline();
 
   try {
     await api("/api/timeline/bulk-decision", {
       method: "POST",
-      body: JSON.stringify({ postIds: eligibleIds, status })
+      body: JSON.stringify({
+        status,
+        items: eligible.map((i) => ({
+          postId: i.id,
+          source: i.primaryProvider || "pubblie",
+          projectId: i.projectId || "",
+          channelId: i.channelId || "",
+          postText: i.text || "",
+          postPermalink: i.link || ""
+        }))
+      })
     });
     showBanner(
-      `${eligibleIds.length} post impostati come ${status === "INCLUDED" ? "INCLUSI nel Flow" : "ESCLUSI dal Flow"}.`,
+      `${eligible.length} post impostati come ${status === "INCLUDED" ? "Da Sponsorizzare" : "Esclusi"}.`,
       "success"
     );
-    await loadTimelineFeed();
   } catch (err) {
+    eligible.forEach((i) => { i.flowStatus = prevMap.get(i.id) || "INCLUDED"; });
+    renderTimelineStats();
+    renderTimeline();
     showBanner(err.message, "error");
   }
 }
@@ -1843,6 +2602,7 @@ async function bulkUpdateTimelineStatus(status) {
 async function openPostTargetModal(item) {
   const modal = $("#postTargetModal");
   if (!modal) return;
+  populateAdAccountSelectors(item.customTarget?.ad_account_id || item.mapping?.ad_account_id || null);
   modal.hidden = false;
 
   $("#ptPostId").value = item.id;
@@ -1904,14 +2664,14 @@ async function sponsorTimelinePostNow(itemId, btnEl) {
 
   const target = item.customTarget || item.mapping;
   if (!target || !target.ad_account_id || !target.adset_id) {
-    showBanner("Configura prima la Destinazione Meta Ads per questo canale o post.", "error");
+    showBanner("Collega prima una Campagna Meta Ads per questo post.", "error");
     openPostTargetModal(item);
     return;
   }
 
   const orig = btnEl.textContent;
   btnEl.disabled = true;
-  btnEl.textContent = "Invio a Meta...";
+  btnEl.textContent = "Invio...";
 
   try {
     const res = await api("/api/timeline/sponsor-now", {
@@ -1936,32 +2696,25 @@ async function sponsorTimelinePostNow(itemId, btnEl) {
         adStatus: "ACTIVE"
       })
     });
+    item.flowStatus = "SPONSORED";
+    item.adId = res.adId;
+    renderTimelineStats();
+    renderTimeline();
     showBanner(`Inserzione creata con successo su Meta Ads (ID: ${res.adId})!`, "success");
-    await loadTimelineFeed();
   } catch (err) {
     showBanner(err.message, "error");
-  } finally {
     btnEl.disabled = false;
     btnEl.textContent = orig;
   }
 }
 
 // ============================================================================
-// VIEW 3: Manual Bulk Sponsor
+// VIEW 3: Sponsorizza Ora (Manual Bulk Sponsor)
 // ============================================================================
 function bindManualSponsorEvents() {
-  $("#manualAdAccount")?.addEventListener("change", (e) => {
-    onManualAccountChange(e.target.value);
-  });
-
-  $("#manualCampaign")?.addEventListener("change", (e) => {
-    onManualCampaignChange($("#manualAdAccount")?.value, e.target.value);
-  });
-
-  $("#manualPlatform")?.addEventListener("change", () => {
-    populateManualSources($("#manualAdAccount")?.value);
-  });
-
+  $("#manualAdAccount")?.addEventListener("change", (e) => onManualAccountChange(e.target.value));
+  $("#manualCampaign")?.addEventListener("change", (e) => onManualCampaignChange($("#manualAdAccount")?.value, e.target.value));
+  $("#manualPlatform")?.addEventListener("change", () => populateManualSources($("#manualAdAccount")?.value));
   $("#manualLoadPostsBtn")?.addEventListener("click", loadManualSourcePosts);
 
   $("#manualSelectAllBtn")?.addEventListener("click", () => {
@@ -1996,9 +2749,9 @@ async function populateManualSources(accountId) {
     const list = platform === "Facebook" ? (sources.facebookPages || []) : (sources.instagramAccounts || []);
     sel.innerHTML = list.length
       ? list.map((s) => `<option value="${escapeHtml(s.id)}" data-page-id="${escapeHtml(s.pageId || "")}">${escapeHtml(s.label || s.name || s.id)}</option>`).join("")
-      : `<option value="">Nessuna sorgente ${platform}</option>`;
+      : `<option value="">Nessun profilo ${platform}</option>`;
   } catch {
-    sel.innerHTML = `<option value="">Errore sorgenti</option>`;
+    sel.innerHTML = `<option value="">Errore lettura profili</option>`;
   }
 }
 
@@ -2053,11 +2806,11 @@ async function loadManualSourcePosts() {
   const listEl = $("#manualPostsList");
 
   if (!sourceId) {
-    showBanner("Seleziona una pagina Facebook o un profilo Instagram.", "error");
+    showBanner("Seleziona una Pagina Facebook o un Profilo Instagram.", "error");
     return;
   }
 
-  if (listEl) listEl.innerHTML = `<div class="empty-box"><p>Caricamento POST pubblicati in corso...</p></div>`;
+  if (listEl) listEl.innerHTML = `<div class="empty-box"><p>Caricamento ultimi post pubblicati...</p></div>`;
 
   try {
     let raw = [];
@@ -2079,9 +2832,7 @@ async function loadManualSourcePosts() {
       }));
     }
 
-    if (kw) {
-      raw = raw.filter((p) => p.text.toLowerCase().includes(kw));
-    }
+    if (kw) raw = raw.filter((p) => p.text.toLowerCase().includes(kw));
 
     state.manualPosts = raw;
     state.manualSelectedPostIds.clear();
@@ -2101,7 +2852,7 @@ function renderManualPostsList() {
   if (sponsorBtn) sponsorBtn.disabled = state.manualSelectedPostIds.size === 0;
 
   if (!state.manualPosts.length) {
-    listEl.innerHTML = `<div class="empty-box"><p>Nessun POST trovato per i criteri selezionati.</p></div>`;
+    listEl.innerHTML = `<div class="empty-box"><p>Nessun post trovato per il profilo selezionato.</p></div>`;
     return;
   }
 
@@ -2113,7 +2864,7 @@ function renderManualPostsList() {
         <div class="manual-post-content">
           <p class="manual-post-text">${escapeHtml(p.text.slice(0, 220))}</p>
           <div class="manual-post-meta">
-            <span>Data: ${escapeHtml(formatDateTime(p.date))}</span>
+            <span>Pubblicato: ${escapeHtml(formatDateTime(p.date))}</span>
             <span>ID: ${escapeHtml(p.id)}</span>
           </div>
         </div>
@@ -2134,12 +2885,16 @@ function renderManualPostsList() {
 
 async function executeManualBulkSponsor() {
   const adAccountId = $("#manualAdAccount")?.value || "";
+  const adAccountObj = state.allAdAccounts.find((a) => a.id === adAccountId);
   const adsetId = $("#manualAdset")?.value || "";
   const platform = $("#manualPlatform")?.value || "Facebook";
   const sourceId = $("#manualSource")?.value || "";
+  const sourceName = $("#manualSource")?.selectedOptions?.[0]?.textContent || "";
   const pageId = $("#manualSource")?.selectedOptions?.[0]?.dataset?.pageId || (platform === "Facebook" ? sourceId : "");
   const adStatus = $("#manualAdStatus")?.value || "PAUSED";
   const ruleId = $("#manualRule")?.value || "";
+  const ctaLink = ($("#manualCtaLink")?.value || "").trim();
+  const ctaType = $("#manualCtaType")?.value || "LEARN_MORE";
 
   if (!adAccountId || !adsetId || !state.manualSelectedPostIds.size) {
     showBanner("Seleziona Account, Gruppo Inserzioni e almeno un post.", "error");
@@ -2156,11 +2911,15 @@ async function executeManualBulkSponsor() {
     const adsPayload = selectedPosts.map((p) => ({
       id: p.id,
       sourcePostId: p.id,
+      sourceName,
+      permalink: p.permalink || "",
       platform,
       pageId,
       instagramAccountId: platform === "Instagram" ? sourceId : null,
       adsetId,
       ruleId: ruleId || null,
+      ctaLink,
+      ctaType,
       adName: `ADV - ${platform === "Facebook" ? "FB" : "IG"} - ${p.text.slice(0, 30).replace(/[\r\n]+/g, " ")}`
     }));
 
@@ -2168,6 +2927,7 @@ async function executeManualBulkSponsor() {
       method: "POST",
       body: JSON.stringify({
         adAccountId,
+        adAccountName: adAccountObj?.name || adAccountId,
         status: adStatus,
         ads: adsPayload
       })
@@ -2176,9 +2936,12 @@ async function executeManualBulkSponsor() {
     const results = res.data || [];
     const okCount = results.filter((r) => r.ok).length;
     const errCount = results.length - okCount;
+    const firstError = results.find((r) => !r.ok)?.error || "";
 
     showBanner(
-      `Sponsorizzazione completata: ${okCount} inserzioni create${errCount ? `, ${errCount} errori` : ""}.`,
+      errCount > 0
+        ? `Create ${okCount} inserzioni, ${errCount} errori: ${firstError}`
+        : `Sponsorizzazione completata: ${okCount} inserzioni create su Meta Ads!`,
       errCount > 0 ? "error" : "success"
     );
     state.manualSelectedPostIds.clear();
@@ -2193,7 +2956,7 @@ async function executeManualBulkSponsor() {
 }
 
 // ============================================================================
-// VIEW 4: Logs & Processed Posts History
+// VIEW 4: Storico e Registro Attivita
 // ============================================================================
 function bindLogsEvents() {
   $("#refreshLogsBtn")?.addEventListener("click", loadLogsAndHistory);
@@ -2224,7 +2987,7 @@ function renderProcessedPostsTable(posts) {
   if (!tbody) return;
 
   if (!posts.length) {
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color: var(--text-muted);">Nessun post sponsorizzato registrato.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color: var(--text-muted);">Nessun post sponsorizzato in archivio.</td></tr>`;
     return;
   }
 
@@ -2232,21 +2995,21 @@ function renderProcessedPostsTable(posts) {
     <tr>
       <td>${escapeHtml(formatDateTime(p.created_at))}</td>
       <td>
-        <strong>${escapeHtml(p.platform || "-")}</strong><br>
+        <strong style="color: var(--text-primary);">${escapeHtml(p.platform || "-")}</strong><br>
         <small>${escapeHtml(p.source_name || p.source_id || "")}</small>
       </td>
       <td title="${escapeHtml(p.post_message || "")}">
-        ${escapeHtml((p.post_message || p.post_id || "").slice(0, 60))}
+        ${escapeHtml((p.post_message || p.post_id || "").slice(0, 65))}
       </td>
       <td>
-        <strong>${escapeHtml(p.ad_name || "-")}</strong><br>
+        <strong style="color: var(--text-primary);">${escapeHtml(p.ad_name || "-")}</strong><br>
         <code style="font-size: 0.72rem;">${escapeHtml(p.ad_id || p.error_message || "")}</code>
       </td>
       <td>
         <span class="status-pill ${escapeHtml(p.status || "SUCCESS")}">${escapeHtml(p.status || "SUCCESS")}</span>
       </td>
       <td>
-        <button class="btn btn-ghost btn-xs js-del-proc" data-id="${escapeHtml(p.post_id)}" type="button" title="Sblocca post per consentire una nuova sponsorizzazione">
+        <button class="btn btn-ghost btn-xs js-del-proc" data-id="${escapeHtml(p.post_id)}" type="button" title="Rimuove il blocco anti-duplicato per consentire una nuova sponsorizzazione">
           Sblocca
         </button>
       </td>
@@ -2257,8 +3020,9 @@ function renderProcessedPostsTable(posts) {
     btn.addEventListener("click", async () => {
       try {
         await api(`/api/processed-posts/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" });
-        showBanner("Post rimosso dallo storico anti-duplicazione.", "info");
+        showBanner("Post sbloccato: potra essere nuovamente sponsorizzato.", "info");
         await loadLogsAndHistory();
+        await loadTimelineFeed();
       } catch (err) {
         showBanner(err.message, "error");
       }
@@ -2271,7 +3035,7 @@ function renderExecutionLogsTable(logs) {
   if (!tbody) return;
 
   if (!logs.length) {
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color: var(--text-muted);">Nessuna esecuzione registrata.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color: var(--text-muted);">Nessun controllo ancora registrato.</td></tr>`;
     return;
   }
 
@@ -2280,7 +3044,7 @@ function renderExecutionLogsTable(logs) {
     return `
       <tr>
         <td>${escapeHtml(formatDateTime(l.executed_at))}</td>
-        <td><strong>${escapeHtml(l.automation_name || "Controllo Globale")}</strong></td>
+        <td><strong style="color: var(--text-primary);">${escapeHtml(l.automation_name || "Controllo Globale")}</strong></td>
         <td><code>${escapeHtml(l.trigger_type || "CRON")}</code></td>
         <td>${escapeHtml(l.posts_found ?? 0)}</td>
         <td><strong style="color: var(--neon);">${escapeHtml(l.ads_created ?? 0)}</strong></td>

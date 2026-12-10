@@ -168,3 +168,106 @@ test("AutomationEngine.getNextDaily1800RomeMs computes next 18:00 Europe/Rome ac
     "2026-07-15T16:00:00.000Z"
   );
 });
+
+test("DOM integrity: every static #id selector used in app.js exists in index.html", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const appJs = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+
+  const htmlIds = new Set();
+  for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+    htmlIds.add(m[1]);
+  }
+  for (const m of appJs.matchAll(/\bid="([^"]+)"/g)) {
+    htmlIds.add(m[1]);
+  }
+
+  const missing = [];
+  for (const m of appJs.matchAll(/\$\("#([a-zA-Z0-9_-]+)"\)/g)) {
+    const id = m[1];
+    if (!htmlIds.has(id)) missing.push(id);
+  }
+  assert.deepEqual(missing, [], `Missing DOM IDs in index.html: ${missing.join(", ")}`);
+});
+
+test("AutomationEngine platform-isolated timeline decisions, customTarget reset, and DB processed-post unlock", async () => {
+  const AutomationEngine = require("./automationEngine");
+  const db = require("./db");
+  await db.initDb();
+
+  const engine = new AutomationEngine({});
+  const testCaption = "Menu degustazione speciale di Dicembre disponibile da stasera!";
+  await db.saveTimelineDecision("pub_test999_fb", {
+    sponsorship_status: "EXCLUDED",
+    source: "facebook",
+    post_text: testCaption
+  });
+  await db.saveTimelineDecision("pub_test999_ig", {
+    sponsorship_status: "INCLUDED",
+    source: "instagram",
+    post_text: testCaption,
+    custom_target: { ad_account_id: "act_1", campaign_id: "camp_1", adset_id: "adset_99" }
+  });
+
+  const allDecs = await db.getTimelineDecisions();
+  const fbDec = await engine.findMatchingTimelineDecision({ message: testCaption }, allDecs, "Facebook");
+  const igDec = await engine.findMatchingTimelineDecision({ message: testCaption }, allDecs, "Instagram");
+
+  assert.equal(fbDec?.sponsorship_status, "EXCLUDED");
+  assert.equal(fbDec?.custom_target, null);
+  assert.equal(igDec?.sponsorship_status, "INCLUDED");
+  assert.equal(igDec?.custom_target?.adset_id, "adset_99");
+
+  await db.saveTimelineDecision("pub_test999_ig", {
+    sponsorship_status: "INCLUDED",
+    reset_custom_target: true
+  });
+  const igDecAfterReset = await db.getTimelineDecision("pub_test999_ig");
+  assert.equal(igDecAfterReset?.custom_target, null);
+
+  const testAutoId = "auto_unit_test_tmp";
+  const savedAuto = await db.saveAutomation({
+    id: testAutoId,
+    name: "Test Profilo Guidato",
+    platform: "Instagram",
+    source_id: "ig_123",
+    source_name: "@test",
+    ad_account_id: "act_123",
+    ad_account_name: "Account Test",
+    campaign_id: "camp_123",
+    campaign_name: "Campagna Test",
+    adset_id: "adset_123",
+    adset_name: "AdSet Test",
+    check_interval_hours: 0.25,
+    cta_link: "https://example.com",
+    cta_type: "SHOP_NOW"
+  });
+  assert.equal(savedAuto.check_interval_hours, 0.25);
+  assert.equal(savedAuto.ad_account_name, "Account Test");
+  assert.equal(savedAuto.cta_link, "https://example.com");
+
+  await db.saveTimelineDecision("post_unlock_test_1", {
+    sponsorship_status: "SPONSORED",
+    ad_id: "ad_unlock_99"
+  });
+  await db.recordProcessedPost({
+    automation_id: testAutoId,
+    platform: "Instagram",
+    source_id: "ig_123",
+    post_id: "post_unlock_test_1",
+    ad_id: "ad_unlock_99",
+    status: "SUCCESS"
+  });
+  assert.equal(await db.isPostProcessed("post_unlock_test_1"), true);
+
+  await db.deleteProcessedPost("post_unlock_test_1");
+  assert.equal(await db.isPostProcessed("post_unlock_test_1"), false);
+  const unlockedDec = await db.getTimelineDecision("post_unlock_test_1");
+  assert.equal(unlockedDec?.sponsorship_status, "INCLUDED");
+
+  await db.deleteAutomation(testAutoId);
+  await db.deleteTimelineDecision("pub_test999_fb");
+  await db.deleteTimelineDecision("pub_test999_ig");
+  await db.deleteTimelineDecision("post_unlock_test_1");
+});

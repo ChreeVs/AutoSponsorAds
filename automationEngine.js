@@ -86,7 +86,7 @@ class AutomationEngine {
     return this.matchesKeywords(text, excludeKeywords);
   }
 
-  async findMatchingTimelineDecision(post, preloadedDecisions = null) {
+  async findMatchingTimelineDecision(post, preloadedDecisions = null, platform = "") {
     try {
       const allDecisions = preloadedDecisions || await db.getTimelineDecisions();
       if (!allDecisions || typeof allDecisions !== "object") return null;
@@ -95,12 +95,34 @@ class AutomationEngine {
         return allDecisions[post.id];
       }
 
-      const entries = Object.values(allDecisions);
-      if (!entries.length) return null;
+      const rawEntries = Object.values(allDecisions);
+      if (!rawEntries.length) return null;
+
+      const isFb = platform === "Facebook";
+      const isIg = platform === "Instagram";
+      const expectedSuffix = isFb ? "_fb" : (isIg ? "_ig" : "");
+      const oppositeSuffix = isFb ? "_ig" : (isIg ? "_fb" : "");
+      const oppositeSource = isFb ? "instagram" : (isIg ? "facebook" : "");
+
+      const entries = rawEntries.filter(d => {
+        const pid = String(d.post_id || "").toLowerCase();
+        const src = String(d.source || "").toLowerCase();
+        if (oppositeSuffix && pid.endsWith(oppositeSuffix)) return false;
+        if (oppositeSource && src === oppositeSource) return false;
+        return true;
+      });
+
+      if (expectedSuffix) {
+        entries.sort((a, b) => {
+          const aExact = String(a.post_id || "").toLowerCase().endsWith(expectedSuffix) ? 1 : 0;
+          const bExact = String(b.post_id || "").toLowerCase().endsWith(expectedSuffix) ? 1 : 0;
+          return bExact - aExact;
+        });
+      }
 
       // 1. Match by permalink or Instagram shortcode
       if (post.permalink) {
-        const shortcode = post.permalink.match(/\/p\/([^\/]+)/)?.[1];
+        const shortcode = post.permalink.match(/\/p\/([^\/\?]+)/)?.[1];
         const match = entries.find(d => {
           if (d.post_permalink && d.post_permalink === post.permalink) return true;
           if (shortcode && d.post_permalink && d.post_permalink.includes(shortcode)) return true;
@@ -109,13 +131,19 @@ class AutomationEngine {
         if (match) return match;
       }
 
-      // 2. Match by post caption / text
+      // 2. Match by normalized post caption / text
       if (post.message && post.message.trim()) {
-        const cleanPost = post.message.slice(0, 40).trim().toLowerCase();
-        if (cleanPost.length >= 10) {
+        const normPost = normalizeContentText(post.message).replace(/\s+/g, " ").toLowerCase();
+        if (normPost.length >= 4) {
+          const cleanPost = normPost.slice(0, 50);
           const match = entries.find(d => {
-            const decText = (d.post_text || d.notes || "").slice(0, 40).trim().toLowerCase();
-            return decText && (decText === cleanPost || decText.includes(cleanPost) || cleanPost.includes(decText));
+            const rawDec = normalizeContentText(d.post_text || "").replace(/\s+/g, " ").toLowerCase();
+            if (!rawDec) return false;
+            if (normPost.length < 15 || rawDec.length < 15) {
+              return rawDec === normPost;
+            }
+            const decSlice = rawDec.slice(0, 50);
+            return decSlice === cleanPost || decSlice.includes(cleanPost.slice(0, 30)) || cleanPost.includes(decSlice.slice(0, 30));
           });
           if (match) return match;
         }
@@ -205,7 +233,7 @@ class AutomationEngine {
         }
 
         // 2b. Check Timeline Flow Decision (in-memory lookup avoids N+1 DB queries)
-        const timelineDecision = await this.findMatchingTimelineDecision(post, timelineDecisions);
+        const timelineDecision = await this.findMatchingTimelineDecision(post, timelineDecisions, automation.platform);
 
         if (timelineDecision && timelineDecision.sponsorship_status === "EXCLUDED") {
           console.log(`[ENGINE] Post ${post.id} escluso dalla sponsorizzazione per decisione nella Linea Temporale (Flow).`);
@@ -227,14 +255,18 @@ class AutomationEngine {
           continue;
         }
 
+        const customTarget = timelineDecision?.custom_target;
+        const targetAdAccountId = customTarget?.ad_account_id || automation.ad_account_id;
+        let targetAdsetId = customTarget?.adset_id || currentAdsetId;
+
         // 4. AdSet 50-Ads Capacity Check & Auto-Management
         try {
-          const existingAds = await this.meta.getAdsetAds(currentAdsetId);
+          const existingAds = await this.meta.getAdsetAds(targetAdsetId);
           const activeOrPausedAds = existingAds.filter(a => a.status !== "ARCHIVED");
 
           if (activeOrPausedAds.length >= 49) {
             const strategy = automation.adset_full_strategy || "ROTATE_OLDEST";
-            console.log(`[ENGINE] Gruppo inserzioni ${currentAdsetId} ha ${activeOrPausedAds.length}/50 inserzioni. Applico strategia: ${strategy}`);
+            console.log(`[ENGINE] Gruppo inserzioni ${targetAdsetId} ha ${activeOrPausedAds.length}/50 inserzioni. Applico strategia: ${strategy}`);
 
             if (strategy === "ROTATE_OLDEST") {
               const sorted = [...activeOrPausedAds].sort((a, b) => new Date(a.created_time || 0) - new Date(b.created_time || 0));
@@ -243,7 +275,7 @@ class AutomationEngine {
                 await this.meta.archiveAd(oldest.id);
                 console.log(`[ENGINE] Archiviata inserzione più vecchia: ${oldest.name} (${oldest.id}) per liberare slot.`);
               }
-            } else if (strategy === "CREATE_NEW_ADSET" || strategy === "CLONE_EXISTING_ADSET") {
+            } else if ((strategy === "CREATE_NEW_ADSET" || strategy === "CLONE_EXISTING_ADSET") && !customTarget?.adset_id) {
               const sourceAdsetId = automation.adset_clone_source_id || currentAdsetId;
               let customName = null;
               if (automation.adset_clone_name_pattern && automation.adset_clone_name_pattern.trim()) {
@@ -256,6 +288,7 @@ class AutomationEngine {
 
               const newAdset = await this.meta.cloneAdset(automation.ad_account_id, sourceAdsetId, customName);
               currentAdsetId = newAdset.id;
+              targetAdsetId = newAdset.id;
               automation.adset_id = newAdset.id;
               automation.adset_name = newAdset.name || automation.adset_name;
               await db.saveAutomation(automation);
@@ -264,7 +297,7 @@ class AutomationEngine {
               report.errorsCount++;
               report.errors.push({
                 postId: post.id,
-                error: `Gruppo inserzioni ${currentAdsetId} pieno (50/50 inserzioni raggiunte). Automazione in attesa.`
+                error: `Gruppo inserzioni ${targetAdsetId} pieno (50/50 inserzioni raggiunte). Automazione in attesa.`
               });
               continue;
             }
@@ -298,8 +331,8 @@ class AutomationEngine {
             creativeParams.source_instagram_media_id = post.id;
           }
 
-          let ctaLink = automation.cta_link || "";
-          let ctaType = automation.cta_type || "LEARN_MORE";
+          let ctaLink = customTarget?.cta_link || automation.cta_link || "";
+          let ctaType = customTarget?.cta_type || automation.cta_type || "LEARN_MORE";
           if (!ctaLink && Array.isArray(pubblieMappings)) {
             const m = pubblieMappings.find(map => map.channel_id === automation.source_id || map.automation_id === automation.id);
             if (m?.cta_link) {
@@ -315,18 +348,17 @@ class AutomationEngine {
             };
           }
 
-          const creative = await this.meta.graphPost(`/${automation.ad_account_id}/adcreatives`, creativeParams);
+          const creative = await this.meta.graphPost(`/${targetAdAccountId}/adcreatives`, creativeParams);
 
-          // Create Ad in currentAdsetId
-          const ad = await this.meta.graphPost(`/${automation.ad_account_id}/ads`, {
+          // Create Ad in targetAdsetId
+          const ad = await this.meta.graphPost(`/${targetAdAccountId}/ads`, {
             name: adName,
-            adset_id: currentAdsetId,
+            adset_id: targetAdsetId,
             creative: { creative_id: creative.id },
             status: automation.ad_status || "PAUSED"
           });
 
-          let ruleApplied = false;
-          if (automation.rule_id) {
+          if (automation.rule_id && targetAdAccountId === automation.ad_account_id) {
             createdAdIdsForRule.push(ad.id);
           }
 
@@ -335,15 +367,15 @@ class AutomationEngine {
             platform: automation.platform,
             source_id: automation.source_id,
             source_name: automation.source_name || "",
-            ad_account_id: automation.ad_account_id,
-            ad_account_name: automation.ad_account_name || automation.ad_account_id,
+            ad_account_id: targetAdAccountId,
+            ad_account_name: customTarget?.ad_account_name || automation.ad_account_name || targetAdAccountId,
             post_id: post.id,
             post_permalink: post.permalink,
             post_message: post.message.slice(0, 200),
             ad_id: ad.id,
             creative_id: creative.id,
             ad_name: adName,
-            rule_applied: ruleApplied,
+            rule_applied: false,
             status: "SUCCESS"
           });
           if (processedPostIds) processedPostIds.add(String(post.id));
@@ -376,11 +408,15 @@ class AutomationEngine {
             permalink: post.permalink
           });
         } catch (adError) {
-          console.error(`[ENGINE] Errore creazione inserzione per post ${post.id}:`, adError.message);
+          let friendlyError = adError.message || "Errore creazione inserzione";
+          if (friendlyError.includes("1443128") || friendlyError.toLowerCase().includes("link cta") || friendlyError.toLowerCase().includes("cta link")) {
+            friendlyError = "Errore Meta (#1443128): La campagna richiede un URL di destinazione obbligatorio (CTA). Modifica il profilo e inserisci il link del sito web.";
+          }
+          console.error(`[ENGINE] Errore creazione inserzione per post ${post.id}:`, friendlyError);
           report.errorsCount++;
           report.errors.push({
             postId: post.id,
-            error: adError.message,
+            error: friendlyError,
             meta: adError.meta || null
           });
 
@@ -390,13 +426,13 @@ class AutomationEngine {
             platform: automation.platform,
             source_id: automation.source_id,
             source_name: automation.source_name || "",
-            ad_account_id: automation.ad_account_id,
-            ad_account_name: automation.ad_account_name || automation.ad_account_id,
+            ad_account_id: targetAdAccountId,
+            ad_account_name: customTarget?.ad_account_name || automation.ad_account_name || targetAdAccountId,
             post_id: post.id,
             post_permalink: post.permalink,
             post_message: post.message.slice(0, 200),
             status: "FAILED",
-            error_message: adError.message
+            error_message: friendlyError
           });
           if (processedPostIds) processedPostIds.add(String(post.id));
         }
@@ -410,6 +446,9 @@ class AutomationEngine {
             automation.rule_id,
             createdAdIdsForRule
           );
+          if (ruleResult.applied && typeof db.updateProcessedPostsRuleApplied === "function") {
+            await db.updateProcessedPostsRuleApplied(createdAdIdsForRule, true);
+          }
           console.log(`[ENGINE] Regola applicata per ${createdAdIdsForRule.length} inserzioni:`, ruleResult.message);
         } catch (ruleError) {
           console.error(`[ENGINE] Errore aggiornamento regola Meta:`, ruleError.message);

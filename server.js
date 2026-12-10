@@ -9,8 +9,8 @@ const PubblieService = require("./pubblieService");
 const { detectMetaPlatform, isStandardPostFormat, deduplicateTimelineItems, findMatchingMetaPost, normalizeTextForMatch } = require("./postFilter");
 
 const ROOT = typeof __dirname !== "undefined" ? __dirname : "/";
-const PORT = Number((typeof process !== "undefined" && process.env && process.env.PORT) || 3000);
 const env = { ...loadEnv(path.join(ROOT, ".env")), ...(typeof process !== "undefined" && process.env ? process.env : {}) };
+const PORT = Number(env.PORT || 3000);
 let CRON_SECRET = env.CRON_SECRET || "";
 
 const metaService = new MetaService(env);
@@ -542,6 +542,7 @@ async function handleApi(req, res, url) {
         return json(res, 400, { error: "Campi obbligatori mancanti: nome, piattaforma, fonte, account, campagna, gruppo." });
       }
 
+      const parsedInterval = Number(body.check_interval_hours);
       const item = {
         id: body.id || `auto_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`,
         name: body.name.trim(),
@@ -551,6 +552,7 @@ async function handleApi(req, res, url) {
         source_name: body.source_name || "",
         page_id: body.page_id || "",
         ad_account_id: body.ad_account_id,
+        ad_account_name: body.ad_account_name || "",
         campaign_id: body.campaign_id,
         campaign_name: body.campaign_name || "",
         adset_id: body.adset_id,
@@ -559,9 +561,11 @@ async function handleApi(req, res, url) {
         rule_name: body.rule_name || "",
         ad_name_pattern: body.ad_name_pattern || "ADV - {platform} - {post}",
         ad_status: body.ad_status || "PAUSED",
-        check_interval_hours: Number(body.check_interval_hours) || 24,
+        check_interval_hours: (!isNaN(parsedInterval) && parsedInterval > 0) ? parsedInterval : 24,
         filter_keywords: body.filter_keywords || "",
         exclude_keywords: body.exclude_keywords || "",
+        cta_link: (body.cta_link || "").trim(),
+        cta_type: body.cta_type || "LEARN_MORE",
         start_time: body.start_time || new Date().toISOString(),
         adset_full_strategy: body.adset_full_strategy || "ROTATE_OLDEST",
         adset_clone_source_id: body.adset_clone_source_id || "",
@@ -571,6 +575,11 @@ async function handleApi(req, res, url) {
 
       const saved = await db.saveAutomation(item);
       return json(res, 201, { ok: true, data: saved });
+    }
+
+    if (url.pathname === "/api/automations/run-all" && req.method === "POST") {
+      const result = await engine.runAllDueAutomations("MANUAL_RUN_ALL", true);
+      return json(res, 200, { ok: true, result });
     }
 
     const autoMatch = url.pathname.match(/^\/api\/automations\/([a-zA-Z0-9_\-]+)(\/.*)?$/);
@@ -640,11 +649,6 @@ async function handleApi(req, res, url) {
       }
     }
 
-    if (url.pathname === "/api/automations/run-all" && req.method === "POST") {
-      const result = await engine.runAllDueAutomations("MANUAL_RUN_ALL", true);
-      return json(res, 200, { ok: true, result });
-    }
-
     // -------------------------------------------------------------------------
     // LOGS & PROCESSED POSTS
     // -------------------------------------------------------------------------
@@ -682,6 +686,13 @@ async function handleApi(req, res, url) {
       });
 
       return json(res, 200, { data: enriched });
+    }
+
+    const processedDeleteMatch = url.pathname.match(/^\/api\/processed-posts\/([^\/]+)$/);
+    if (processedDeleteMatch && req.method === "DELETE") {
+      const postId = decodeURIComponent(processedDeleteMatch[1]);
+      await db.deleteProcessedPost(postId);
+      return json(res, 200, { ok: true, postId }, req);
     }
 
     // -------------------------------------------------------------------------
@@ -965,8 +976,55 @@ async function handleApi(req, res, url) {
       if (!body.project_id || !body.ad_account_id || !body.campaign_id || !body.adset_id) {
         return json(res, 400, { error: "Campi obbligatori mancanti: project_id, ad_account_id, campaign_id, adset_id." });
       }
-      const saved = await db.savePubblieMapping(body);
-      return json(res, 200, { ok: true, data: saved });
+
+      let createdAutomation = null;
+      let automationIdToLink = body.automation_id || "";
+
+      if (body.create_automation && body.meta_source_id) {
+        const detectedPlatform = detectMetaPlatform(body.channel_provider || "", body.channel_name || "") || body.meta_platform || "Instagram";
+        const autoName = (body.automation_name || `${body.project_name || "Cliente"} - ${detectedPlatform}`).trim();
+        const existingAutos = await db.getAutomations();
+        const existingMatch = existingAutos.find(a =>
+          a.source_id === body.meta_source_id &&
+          a.ad_account_id === body.ad_account_id &&
+          a.adset_id === body.adset_id
+        );
+
+        if (existingMatch) {
+          automationIdToLink = existingMatch.id;
+          createdAutomation = existingMatch;
+        } else {
+          const newAuto = await db.saveAutomation({
+            id: `auto_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`,
+            name: autoName,
+            enabled: true,
+            platform: detectedPlatform,
+            source_id: body.meta_source_id,
+            source_name: body.meta_source_name || body.channel_name || "",
+            page_id: body.meta_page_id || (detectedPlatform === "Facebook" ? body.meta_source_id : ""),
+            ad_account_id: body.ad_account_id,
+            ad_account_name: body.ad_account_name || "",
+            campaign_id: body.campaign_id,
+            campaign_name: body.campaign_name || "",
+            adset_id: body.adset_id,
+            adset_name: body.adset_name || "",
+            ad_status: body.ad_status || "ACTIVE",
+            check_interval_hours: Number(body.check_interval_hours) || 24,
+            cta_link: (body.cta_link || "").trim(),
+            cta_type: body.cta_type || "LEARN_MORE",
+            start_time: new Date().toISOString(),
+            created_at: new Date().toISOString()
+          });
+          automationIdToLink = newAuto.id;
+          createdAutomation = newAuto;
+        }
+      }
+
+      const saved = await db.savePubblieMapping({
+        ...body,
+        automation_id: automationIdToLink
+      });
+      return json(res, 200, { ok: true, data: saved, createdAutomation });
     }
 
     if (url.pathname === "/api/pubblie/auto-map" && req.method === "POST") {
@@ -1357,6 +1415,7 @@ async function handleApi(req, res, url) {
         project_id: body.projectId || "",
         channel_id: body.channelId || "",
         custom_target: body.customTarget || null,
+        reset_custom_target: Boolean(body.resetCustomTarget),
         post_text: body.postText || body.post_text || "",
         post_permalink: body.postPermalink || body.post_permalink || ""
       });
@@ -1366,15 +1425,34 @@ async function handleApi(req, res, url) {
 
     if (url.pathname === "/api/timeline/bulk-decision" && req.method === "POST") {
       const body = await readJsonBody(req);
-      if (!Array.isArray(body.postIds) || !body.status) {
-        return json(res, 400, { error: "postIds (array) e status sono obbligatori." });
+      const hasItems = Array.isArray(body.items) && body.items.length > 0;
+      const hasPostIds = Array.isArray(body.postIds) && body.postIds.length > 0;
+      if ((!hasItems && !hasPostIds) || !body.status) {
+        return json(res, 400, { error: "items (o postIds) e status sono obbligatori." });
       }
 
-      for (const id of body.postIds) {
-        await db.saveTimelineDecision(id, { sponsorship_status: body.status });
+      let count = 0;
+      if (hasItems) {
+        for (const it of body.items) {
+          if (!it || !it.postId) continue;
+          await db.saveTimelineDecision(it.postId, {
+            sponsorship_status: body.status,
+            source: it.source || "pubblie",
+            project_id: it.projectId || "",
+            channel_id: it.channelId || "",
+            post_text: it.postText || "",
+            post_permalink: it.postPermalink || ""
+          });
+          count++;
+        }
+      } else {
+        for (const id of body.postIds) {
+          await db.saveTimelineDecision(id, { sponsorship_status: body.status });
+          count++;
+        }
       }
 
-      return json(res, 200, { ok: true, count: body.postIds.length });
+      return json(res, 200, { ok: true, count });
     }
 
     if (url.pathname === "/api/timeline/sponsor-now" && req.method === "POST") {
@@ -1583,12 +1661,13 @@ async function handleApi(req, res, url) {
         creativeParams.object_id = page?.id || pageId;
         creativeParams.instagram_user_id = instagramAccountId;
         creativeParams.source_instagram_media_id = metaPostId;
-        if (ctaLink) {
-          creativeParams.call_to_action = {
-            type: ctaType,
-            value: { link: ctaLink }
-          };
-        }
+      }
+
+      if (ctaLink) {
+        creativeParams.call_to_action = {
+          type: ctaType,
+          value: { link: ctaLink }
+        };
       }
 
       let creative;

@@ -7,9 +7,10 @@
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "build": "node --check server.js && node --check worker.js && node --check app.js",
-    "lint": "node --check server.js && node --check worker.js && node --check app.js",
-    "check": "node --check server.js && node --check worker.js && node --check app.js",
+    "test": "node --test postFilter.test.js cronSchedule.test.js",
+    "build": "node --check server.js && node --check worker.js && node --check app.js && node --check db.js && node --check automationEngine.js",
+    "lint": "node --check server.js && node --check worker.js && node --check app.js && node --check db.js && node --check automationEngine.js",
+    "check": "node --check server.js && node --check worker.js && node --check app.js && node --check db.js && node --check automationEngine.js",
     "deploy:cloudflare": "npx wrangler deploy"
   },
   "engines": {

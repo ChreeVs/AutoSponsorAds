@@ -3,45 +3,45 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>AutoSponsorAds - Automazione e Sponsorizzazione Meta Ads</title>
-    <meta name="description" content="Piattaforma per la sponsorizzazione automatica e bulk di post Facebook e Instagram su Meta Ads.">
+    <title>AutoSponsorAds — Sponsorizzazione Automatica Meta Ads</title>
+    <meta name="description" content="Piattaforma semplificata per la sponsorizzazione automatica e programmata di post Facebook e Instagram su Meta Ads.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=5.0">
+    <link rel="stylesheet" href="styles.css?v=6.0">
   </head>
   <body>
-    <!-- Login & Protection Overlay -->
+    <!-- ================================================================== -->
+    <!-- LOGIN & MASTER PASSWORD OVERLAY                                    -->
+    <!-- ================================================================== -->
     <div class="auth-overlay" id="authOverlay">
       <div class="auth-card">
         <div class="auth-header">
           <div class="auth-icon-badge">ADS</div>
           <h2 class="auth-title">AutoSponsorAds</h2>
-          <p class="auth-subtitle" id="authSubtitle">Pannello Protetto - Meta Ads</p>
+          <p class="auth-subtitle" id="authSubtitle">Accesso Protetto</p>
         </div>
 
         <div class="auth-body">
           <div class="auth-info-banner" id="authInfoBanner">
-            Inserisci la <strong>Master Password</strong> per accedere al pannello e gestire le inserzioni dei clienti Meta.
+            Inserisci la <strong>Master Password</strong> per accedere ai profili e alle campagne Meta Ads.
           </div>
 
           <form id="authForm" autocomplete="on">
-            <!-- Setup mode: Nuova Password (primo avvio) -->
             <div class="form-group" id="authSetupGroup" style="display: none;">
-              <label for="authNewPassword">Crea Nuova Master Password <span class="required">*</span></label>
+              <label for="authNewPassword">Crea Master Password <span class="req">*</span></label>
               <div class="password-wrapper">
                 <input id="authNewPassword" type="password" placeholder="Minimo 8 caratteri..." autocomplete="new-password">
-                <button type="button" class="btn-toggle-pwd" id="toggleNewPwdBtn" title="Mostra o Nascondi">MOSTRA</button>
+                <button type="button" class="btn-toggle-pwd" id="toggleNewPwdBtn">MOSTRA</button>
               </div>
-              <small class="help-text">Questa password proteggera l'accesso da qualsiasi computer o dispositivo.</small>
+              <small class="form-hint">Protegge l'accesso al pannello da qualsiasi dispositivo.</small>
             </div>
 
-            <!-- Login mode: Inserisci Password -->
             <div class="form-group" id="authLoginGroup">
-              <label for="authPassword">Master Password <span class="required">*</span></label>
+              <label for="authPassword">Master Password <span class="req">*</span></label>
               <div class="password-wrapper">
                 <input id="authPassword" type="password" placeholder="Inserisci la password..." autocomplete="current-password" required autofocus>
-                <button type="button" class="btn-toggle-pwd" id="togglePwdBtn" title="Mostra o Nascondi">MOSTRA</button>
+                <button type="button" class="btn-toggle-pwd" id="togglePwdBtn">MOSTRA</button>
               </div>
             </div>
 
@@ -49,221 +49,284 @@
 
             <button class="btn btn-primary auth-submit-btn" id="authSubmitBtn" type="submit">
               <span class="spinner" id="authSpinner" style="display: none;"></span>
-              <span id="authSubmitBtnText">Sblocca Accesso</span>
+              <span id="authSubmitBtnText">Accedi al Pannello</span>
             </button>
           </form>
         </div>
 
         <div class="auth-footer">
-          <span>Crittografia di sessione attiva - I tuoi clienti Meta sono protetti.</span>
+          <span>Sessione crittografata per la protezione degli account clienti.</span>
         </div>
       </div>
     </div>
 
-    <!-- App 3-Column Shell: Left Menu | Center Workspace | Right Platform Status -->
+    <!-- ================================================================== -->
+    <!-- SIMPLIFIED 2-COLUMN APP SHELL: SIDEBAR + SPACIOUS WORKSPACE        -->
+    <!-- ================================================================== -->
     <div class="app-shell">
-      <!-- ============================================================== -->
-      <!-- LEFT SIDEBAR NAVIGATION                                        -->
-      <!-- ============================================================== -->
+      <!-- LEFT SIDEBAR -->
       <aside class="sidebar-nav" id="mainNav">
         <div class="brand">
-          <h1 class="brand-title">AutoSponsorAds</h1>
+          <div class="brand-badge">ADS</div>
+          <div class="brand-text">
+            <h1 class="brand-title">AutoSponsorAds</h1>
+            <span class="brand-subtitle">Meta Ads Auto</span>
+          </div>
         </div>
 
-        <nav class="nav-tabs" role="tablist" aria-label="Sezioni applicazione">
+        <button class="btn btn-primary btn-block sidebar-cta-btn" id="openNewAutoModalBtn" type="button">
+          <span>+ Aggiungi Profilo</span>
+        </button>
+
+        <div class="sidebar-section-label">GESTIONE</div>
+        <nav class="nav-tabs" role="tablist" aria-label="Menu principale">
           <button class="nav-tab active" id="tabBtnAutomations" type="button" role="tab" aria-selected="true" data-tab="automationsView">
-            <span class="nav-tab-label">Automazioni</span>
-            <span class="tab-count" id="badgeActiveCount">0</span>
+            <span class="nav-tab-indicator"></span>
+            <span class="nav-tab-label">Profili Attivi</span>
+            <span class="tab-badge" id="badgeActiveCount">0</span>
           </button>
           <button class="nav-tab" id="tabBtnTimeline" type="button" role="tab" aria-selected="false" data-tab="timelineView">
-            <span class="nav-tab-label">Timeline Flow</span>
-            <span class="tab-count" id="badgeTimelineCount">0</span>
+            <span class="nav-tab-indicator"></span>
+            <span class="nav-tab-label">Timeline Post</span>
+            <span class="tab-badge" id="badgeTimelineCount">0</span>
           </button>
           <button class="nav-tab" id="tabBtnManual" type="button" role="tab" aria-selected="false" data-tab="manualView">
-            <span class="nav-tab-label">Sponsor Manuale</span>
+            <span class="nav-tab-indicator"></span>
+            <span class="nav-tab-label">Sponsorizza Ora</span>
           </button>
           <button class="nav-tab" id="tabBtnLogs" type="button" role="tab" aria-selected="false" data-tab="logsView">
-            <span class="nav-tab-label">Storico</span>
+            <span class="nav-tab-indicator"></span>
+            <span class="nav-tab-label">Storico e Log</span>
           </button>
           <button class="nav-tab" id="tabBtnGuide" type="button" role="tab" aria-selected="false" data-tab="guideView">
-            <span class="nav-tab-label">Setup</span>
+            <span class="nav-tab-indicator"></span>
+            <span class="nav-tab-label">Connessioni e Setup</span>
           </button>
         </nav>
 
         <div class="sidebar-actions">
-          <button class="btn btn-primary btn-block" id="openNewAutoModalBtn" type="button">
-            <span>Nuova Automazione</span>
-          </button>
-          <button class="btn btn-secondary btn-block" id="globalRunBtn" type="button" title="Avvia subito il controllo di tutte le automazioni">
+          <button class="btn btn-secondary btn-block btn-sm" id="globalRunBtn" type="button" title="Avvia subito il controllo su tutti i profili attivi">
             <span class="spinner" id="globalRunSpinner" hidden></span>
-            <span id="globalRunText">Esegui Ora</span>
+            <span id="globalRunText">Controlla Tutti Ora</span>
           </button>
-          <button class="btn btn-ghost btn-block" id="logoutBtn" type="button">
+          <button class="btn btn-ghost btn-block btn-sm" id="logoutBtn" type="button">
             Esci
           </button>
         </div>
       </aside>
 
-      <!-- ============================================================== -->
-      <!-- CENTER MAIN WORKSPACE                                          -->
-      <!-- ============================================================== -->
+      <!-- MAIN WORKSPACE -->
       <main class="main-content">
-        <!-- Top Global Notification Banner -->
-        <div class="banner banner-info" id="globalBanner" hidden>
-          <span class="banner-icon">[INFO]</span>
-          <span class="banner-text" id="globalBannerText"></span>
-          <button class="banner-close" id="globalBannerClose" type="button">X</button>
-        </div>
+        <!-- COMPACT TOP STATUS BAR -->
+        <header class="top-status-bar" aria-label="Stato rapido piattaforma">
+          <div class="status-chips-row">
+            <button class="status-chip" id="topMetaChip" type="button" title="Clicca per gestire la connessione Meta Ads">
+              <span class="status-indicator" id="kpiMetaIndicator"></span>
+              <span class="status-chip-label">Meta:</span>
+              <strong id="kpiMetaStatus">Verifica...</strong>
+            </button>
 
-        <!-- ============================================================== -->
-        <!-- VIEW 1: AUTOMAZIONI (ELENCO)                                   -->
-        <!-- ============================================================== -->
-        <section class="app-view active" id="automationsView" role="tabpanel" aria-labelledby="tabBtnAutomations">
-          <div class="section-header">
-            <div>
-              <h2>Automazioni</h2>
-              <p>Controllo e sponsorizzazione automatica dei nuovi post ogni giorno alle 18:00.</p>
+            <button class="status-chip" id="topPubblieChip" type="button" title="Clicca per gestire Pubblie e i canali della Timeline">
+              <span class="status-indicator" id="pubblieStatusDot"></span>
+              <span class="status-chip-label">Pubblie:</span>
+              <strong id="pubblieStatusText">Verifica...</strong>
+            </button>
+
+            <div class="status-chip status-chip-static" title="Profili monitorati attivi">
+              <span class="status-chip-label">Profili:</span>
+              <strong><span id="kpiActiveAutomations">0</span> <span class="status-chip-muted" id="kpiTotalAutomations">/ 0</span></strong>
             </div>
-            <div class="section-actions">
-              <div class="search-box">
-                <input id="autoSearchInput" type="search" placeholder="Cerca regola o pagina...">
-              </div>
-              <select id="autoFilterStatus" class="select-sm" aria-label="Filtra per stato">
-                <option value="ALL">Tutti gli stati</option>
-                <option value="ACTIVE">Solo attive</option>
-                <option value="PAUSED">In pausa</option>
-              </select>
-              <button class="btn btn-primary btn-sm" id="emptyStateNewBtn" type="button">
-                Nuova Regola
-              </button>
+
+            <div class="status-chip status-chip-static" title="Totale post sponsorizzati senza duplicazioni">
+              <span class="status-chip-label">Sponsorizzati:</span>
+              <strong id="kpiProcessedPosts">0</strong>
             </div>
           </div>
 
-          <!-- Automations Vertical List Container -->
-          <div class="automations-list" id="automationsGrid">
-            <!-- Popolato via JS come elenco strutturato -->
+          <div class="status-timer-pill" id="kpiNextCheckCard" title="Prossimo controllo automatico giornaliero alle ore 18:00">
+            <span class="status-indicator" id="kpiNextCheckIndicator"></span>
+            <span class="status-chip-label" id="kpiNextCheckSub">Check 18:00 tra:</span>
+            <strong class="timer-mono" id="kpiNextCheckTimer">--:--:--</strong>
+            <span class="status-db-badge" id="kpiDbType" title="Database attivo">DB</span>
+          </div>
+        </header>
+
+        <!-- GLOBAL NOTIFICATION BANNER -->
+        <div class="banner banner-info" id="globalBanner" hidden>
+          <span class="banner-icon">[INFO]</span>
+          <span class="banner-text" id="globalBannerText"></span>
+          <button class="banner-close" id="globalBannerClose" type="button" aria-label="Chiudi avviso">✕</button>
+        </div>
+
+        <!-- GUIDED FIRST-TIME ONBOARDING CHECKLIST -->
+        <section class="onboarding-card" id="onboardingCard" hidden>
+          <div class="onboarding-header">
+            <div>
+              <span class="section-eyebrow">CONFIGURAZIONE GUIDATA</span>
+              <h3>Inizia in 3 semplici passi</h3>
+              <p>Segui il percorso guidato per collegare gli account e attivare la sponsorizzazione automatica dei post.</p>
+            </div>
+            <button class="btn btn-ghost btn-xs" id="dismissOnboardingBtn" type="button">Nascondi guida</button>
+          </div>
+          <div class="onboarding-steps-grid">
+            <div class="onboarding-step" id="obStepMeta">
+              <div class="ob-step-badge" id="obBadgeMeta">1</div>
+              <div class="ob-step-body">
+                <strong>Collega Meta Ads</strong>
+                <p id="obTextMeta">Autorizza Facebook e Instagram per leggere pagine e campagne.</p>
+              </div>
+              <button class="btn btn-secondary btn-xs" id="obActionMeta" type="button">Collega Meta</button>
+            </div>
+
+            <div class="onboarding-step" id="obStepProfile">
+              <div class="ob-step-badge" id="obBadgeProfile">2</div>
+              <div class="ob-step-body">
+                <strong>Aggiungi un Profilo</strong>
+                <p id="obTextProfile">Scegli con il wizard quale Pagina FB o Profilo IG sponsorizzare.</p>
+              </div>
+              <button class="btn btn-primary btn-xs" id="obActionProfile" type="button">+ Setup Guidato</button>
+            </div>
+
+            <div class="onboarding-step" id="obStepPubblie">
+              <div class="ob-step-badge" id="obBadgePubblie">3</div>
+              <div class="ob-step-body">
+                <strong>Attiva la Timeline (Opzionale)</strong>
+                <p id="obTextPubblie">Collega Pubblie.io per vedere e filtrare in anticipo i post programmati.</p>
+              </div>
+              <button class="btn btn-secondary btn-xs" id="obActionPubblie" type="button">Configura</button>
+            </div>
           </div>
         </section>
 
         <!-- ============================================================== -->
-        <!-- VIEW 2: TIMELINE FLOW                                          -->
+        <!-- VIEW 1: PROFILI ATTIVI (AUTOMAZIONI)                           -->
+        <!-- ============================================================== -->
+        <section class="app-view active" id="automationsView" role="tabpanel" aria-labelledby="tabBtnAutomations">
+          <div class="section-header">
+            <div>
+              <h2>Profili Monitorati</h2>
+              <p>Controllo e sponsorizzazione automatica dei nuovi post (esecuzione giornaliera alle ore 18:00).</p>
+            </div>
+            <div class="section-actions">
+              <button class="btn btn-ghost btn-sm" id="showGuideChecklistBtn" type="button">
+                Guida Rapida
+              </button>
+              <button class="btn btn-primary btn-sm" id="emptyStateNewBtn" type="button">
+                + Aggiungi Profilo Guidato
+              </button>
+            </div>
+          </div>
+
+          <div class="toolbar-bar">
+            <div class="pill-tabs" id="autoStatusPills" role="group" aria-label="Filtra stato profili">
+              <button type="button" class="pill-tab active" data-status="ALL">Tutti <span class="pill-count" id="autoCountAll">0</span></button>
+              <button type="button" class="pill-tab" data-status="ACTIVE">Attivi <span class="pill-count" id="autoCountActive">0</span></button>
+              <button type="button" class="pill-tab" data-status="PAUSED">In Pausa <span class="pill-count" id="autoCountPaused">0</span></button>
+            </div>
+            <div class="toolbar-right">
+              <input id="autoSearchInput" class="input-compact" type="search" placeholder="Cerca profilo, cliente o campagna...">
+            </div>
+          </div>
+
+          <div class="profiles-list" id="automationsGrid"></div>
+        </section>
+
+        <!-- ============================================================== -->
+        <!-- VIEW 2: TIMELINE POST (SEMPLIFICATA)                           -->
         <!-- ============================================================== -->
         <section class="app-view" id="timelineView" role="tabpanel" aria-labelledby="tabBtnTimeline" hidden>
-          <div class="section-header timeline-top-header">
-            <div class="tl-header-title-wrap">
-              <div class="tl-title-row">
-                <h2>Timeline Flow</h2>
-                <span class="tl-pubblie-status-pill" id="tlPubblieConnBadge">Pubblie: Verifica in corso...</span>
-              </div>
-              <p>Calendario operativo dei post Facebook e Instagram in formato Post (Storie, Reel e canali extra-Meta nascosti automaticamente).</p>
+          <div class="section-header">
+            <div>
+              <h2>Timeline Post Programmati</h2>
+              <p>Scegli con un click quali post in uscita sponsorizzare alle 18:00 e quali escludere (Storie, Reel e altri social sono filtrati in automatico).</p>
             </div>
             <div class="section-actions">
               <button class="btn btn-secondary btn-sm" id="openPubblieModalBtn" type="button">
-                Collegamento Pubblie
+                + Collega Canale Timeline
               </button>
-              <button class="btn btn-primary btn-sm" id="refreshTimelineBtn" type="button">
+              <button class="btn btn-ghost btn-sm" id="refreshTimelineBtn" type="button">
                 <span class="spinner" id="refreshTimelineSpinner" hidden></span>
                 <span>Aggiorna</span>
               </button>
             </div>
           </div>
 
-          <!-- Timeline Quick Summary Strip -->
-          <div class="timeline-summary-strip">
-            <div class="tl-stat-card">
-              <span class="tl-stat-label">Post in Timeline</span>
-              <strong class="tl-stat-value" id="tlStatTotal">0</strong>
-              <span class="tl-stat-sub">Solo Feed FB e IG</span>
+          <!-- Unmapped Channels Quick Guided Prompt -->
+          <div class="unmapped-alert" id="unmappedChannelsBanner" hidden>
+            <div class="unmapped-alert-text">
+              <strong>Canali da associare a Meta Ads:</strong>
+              <span>Collega i canali mancanti con il wizard oppure sincronizzali in 1 click dai profili attivi.</span>
             </div>
-            <div class="tl-stat-card">
-              <span class="tl-stat-label">Programmati</span>
-              <strong class="tl-stat-value" id="tlStatUpcoming">0</strong>
-              <span class="tl-stat-sub">In coda di uscita</span>
-            </div>
-            <div class="tl-stat-card">
-              <span class="tl-stat-label">Inclusi nel Flow</span>
-              <strong class="tl-stat-value accent" id="tlStatIncluded">0</strong>
-              <span class="tl-stat-sub">Auto-sponsor alle 18:00</span>
-            </div>
-            <div class="tl-stat-card">
-              <span class="tl-stat-label">Sponsorizzati</span>
-              <strong class="tl-stat-value" id="tlStatSponsored">0</strong>
-              <span class="tl-stat-sub">Inserzione Meta attiva</span>
+            <div class="unmapped-chips">
+              <div class="unmapped-chips" id="unmappedChannelsChips"></div>
+              <button type="button" class="btn btn-secondary btn-xs" id="quickAutoMapBannerBtn">Sincronizza dai Profili</button>
             </div>
           </div>
 
-          <!-- Timeline Filter & Bulk Bar -->
-          <div class="timeline-controls-bar card-panel">
-            <div class="timeline-filters">
-              <div class="filter-group">
-                <label for="tlFilterProject">Progetto / Cliente Pubblie</label>
-                <select id="tlFilterProject" class="select-sm">
-                  <option value="">Tutti i Progetti Attivi</option>
-                </select>
+          <!-- Simplified Timeline Toolbar -->
+          <div class="timeline-toolbar" id="timelineToolbar">
+            <div class="timeline-toolbar-top">
+              <div class="pill-tabs" id="tlStatusPills" role="group" aria-label="Filtra stato post nella timeline">
+                <button type="button" class="pill-tab active" data-status="">Tutti <span class="pill-count" id="tlPillAll">0</span></button>
+                <button type="button" class="pill-tab" data-status="INCLUDED">Da Sponsorizzare <span class="pill-count" id="tlPillIncluded">0</span></button>
+                <button type="button" class="pill-tab" data-status="EXCLUDED">Esclusi <span class="pill-count" id="tlPillExcluded">0</span></button>
+                <button type="button" class="pill-tab" data-status="PUBLISHED">Gia Usciti <span class="pill-count" id="tlPillPublished">0</span></button>
+                <button type="button" class="pill-tab" data-status="SPONSORED">Sponsorizzati <span class="pill-count" id="tlPillSponsored">0</span></button>
               </div>
-              <div class="filter-group">
-                <label for="tlFilterPlatform">Canale Meta</label>
-                <select id="tlFilterPlatform" class="select-sm">
-                  <option value="meta" selected>Tutti i Canali Meta (FB + IG)</option>
-                  <option value="facebook">Solo Facebook (POST)</option>
-                  <option value="instagram">Solo Instagram (POST)</option>
-                </select>
-              </div>
-              <div class="filter-group">
-                <label for="tlFilterStatus">Stato nel Flow</label>
-                <select id="tlFilterStatus" class="select-sm">
-                  <option value="">Tutti gli stati</option>
-                  <option value="PUBLISHED">Gia Pubblicati Online</option>
-                  <option value="FUTURE">Solo Programmati (Futuri)</option>
-                  <option value="INCLUDED">Inclusi nel Flow (Auto-Sponsor)</option>
-                  <option value="EXCLUDED">Esclusi dal Flow (Non Sponsorizzare)</option>
-                  <option value="SPONSORED">Gia Sponsorizzati</option>
-                </select>
-              </div>
-              <div class="filter-group search-group">
-                <label for="tlSearchInput">Cerca nel testo o canale</label>
-                <input id="tlSearchInput" type="search" placeholder="Filtra per testo, #hashtag o cliente...">
-              </div>
-            </div>
 
-            <div class="timeline-bulk-actions">
-              <span class="tl-filter-hint">Filtro attivo: Storie, Reel e social non-Meta sono esclusi in automatico.</span>
-              <div class="tl-bulk-btns">
-                <button class="btn btn-secondary btn-xs" id="tlIncludeAllBtn" type="button" title="Includi tutti i post visibili nel flusso di sponsorizzazione">
-                  Includi Visibili nel Flow
+              <div class="timeline-bulk-btns">
+                <button class="btn btn-secondary btn-xs" id="tlIncludeAllBtn" type="button">
+                  Includi visibili
                 </button>
-                <button class="btn btn-ghost btn-xs" id="tlExcludeAllBtn" type="button" title="Escludi tutti i post visibili dalla sponsorizzazione automatica">
-                  Escludi Visibili
+                <button class="btn btn-ghost btn-xs" id="tlExcludeAllBtn" type="button">
+                  Escludi visibili
                 </button>
               </div>
             </div>
+
+            <div class="timeline-toolbar-filters">
+              <select id="tlFilterProject" class="input-compact" aria-label="Filtra per progetto cliente">
+                <option value="">Tutti i Clienti / Progetti</option>
+              </select>
+
+              <select id="tlFilterPlatform" class="input-compact" aria-label="Filtra per social">
+                <option value="meta" selected>Facebook + Instagram</option>
+                <option value="instagram">Solo Instagram</option>
+                <option value="facebook">Solo Facebook</option>
+              </select>
+
+              <select id="tlFilterDays" class="input-compact" aria-label="Orizzonte temporale">
+                <option value="7">Prossimi 7 giorni</option>
+                <option value="14">Prossimi 14 giorni</option>
+                <option value="30" selected>Prossimi 30 giorni</option>
+                <option value="60">Prossimi 60 giorni</option>
+              </select>
+
+              <input id="tlSearchInput" class="input-compact tl-search-input" type="search" placeholder="Cerca testo o #hashtag...">
+            </div>
           </div>
 
-          <!-- Visual Chronological Timeline Container -->
-          <div class="timeline-flow-container" id="timelineFlowContainer">
-            <!-- Popolato dinamicamente raggruppato per data con righe chiare -->
-          </div>
+          <div class="timeline-flow-container" id="timelineFlowContainer"></div>
         </section>
 
         <!-- ============================================================== -->
-        <!-- VIEW 3: SPONSOR MANUALE & BULK                                 -->
+        <!-- VIEW 3: SPONSORIZZA ORA (POST GIA PUBBLICATI)                  -->
         <!-- ============================================================== -->
         <section class="app-view" id="manualView" role="tabpanel" aria-labelledby="tabBtnManual" hidden>
           <div class="section-header">
             <div>
-              <h2>Sponsor Manuale</h2>
-              <p>Seleziona uno o piu post pubblicati e crea subito le inserzioni su Meta Ads.</p>
+              <h2>Sponsorizza Post Gia Pubblicati</h2>
+              <p>Seleziona uno o piu post gia usciti su una Pagina Facebook o un Profilo Instagram e crea subito le inserzioni.</p>
             </div>
           </div>
 
           <div class="manual-workspace">
-            <!-- Left Config Column -->
             <div class="card-panel">
               <div class="panel-header">
                 <span class="step-num">1</span>
                 <div>
-                  <h3>Destinazione Meta Ads</h3>
-                  <p>Scegli dove pubblicare le inserzioni</p>
+                  <h3>Profilo e Campagna</h3>
+                  <p>Scegli da dove leggere i post e dove pubblicare le ads</p>
                 </div>
               </div>
 
@@ -273,22 +336,12 @@
                   <select id="manualAdAccount"></select>
                 </div>
 
-                <div class="form-group">
-                  <label for="manualCampaign">Campagna</label>
-                  <select id="manualCampaign"></select>
-                </div>
-
-                <div class="form-group">
-                  <label for="manualAdset">Gruppo di Inserzioni (AdSet)</label>
-                  <select id="manualAdset"></select>
-                </div>
-
                 <div class="form-row-2">
                   <div class="form-group">
-                    <label for="manualPlatform">Piattaforma Sorgente</label>
+                    <label for="manualPlatform">Social</label>
                     <select id="manualPlatform">
-                      <option value="Facebook">Pagina Facebook (POST)</option>
-                      <option value="Instagram">Profilo Instagram (POST)</option>
+                      <option value="Facebook">Pagina Facebook</option>
+                      <option value="Instagram">Profilo Instagram</option>
                     </select>
                   </div>
 
@@ -298,53 +351,83 @@
                   </div>
                 </div>
 
-                <div class="form-row-2">
-                  <div class="form-group">
-                    <label for="manualAdStatus">Stato Iniziale Inserzioni</label>
-                    <select id="manualAdStatus">
-                      <option value="PAUSED">In Pausa (Consigliato)</option>
-                      <option value="ACTIVE">Attiva Subito</option>
-                    </select>
-                  </div>
-
-                  <div class="form-group">
-                    <label for="manualRule">Regola Automatica (Opzionale)</label>
-                    <select id="manualRule">
-                      <option value="">Nessuna regola</option>
-                    </select>
-                  </div>
+                <div class="form-group">
+                  <label for="manualCampaign">Campagna Meta</label>
+                  <select id="manualCampaign"></select>
                 </div>
 
                 <div class="form-group">
-                  <label for="manualKeywordFilter">Filtra post per Hashtag / Parola chiave</label>
-                  <input id="manualKeywordFilter" type="text" placeholder="Es: #sponsor, #promo, lancio">
+                  <label for="manualAdset">Gruppo di Inserzioni (AdSet)</label>
+                  <select id="manualAdset"></select>
                 </div>
 
+                <details class="advanced-box">
+                  <summary>Opzioni aggiuntive (Stato, Link CTA, Regole, Filtro)</summary>
+                  <div class="advanced-box-body">
+                    <div class="form-row-2">
+                      <div class="form-group">
+                        <label for="manualAdStatus">Stato Iniziale</label>
+                        <select id="manualAdStatus">
+                          <option value="PAUSED">In Pausa (Revisione)</option>
+                          <option value="ACTIVE">Attiva Subito</option>
+                        </select>
+                      </div>
+                      <div class="form-group">
+                        <label for="manualRule">Regola Automatica</label>
+                        <select id="manualRule">
+                          <option value="">Nessuna regola</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="form-row-2">
+                      <div class="form-group">
+                        <label for="manualCtaLink">URL Destinazione (per campagne Traffico)</label>
+                        <input id="manualCtaLink" type="url" placeholder="https://www.tuosito.it">
+                      </div>
+                      <div class="form-group">
+                        <label for="manualCtaType">Pulsante CTA</label>
+                        <select id="manualCtaType">
+                          <option value="LEARN_MORE" selected>Scopri di piu</option>
+                          <option value="SHOP_NOW">Acquista ora</option>
+                          <option value="CONTACT_US">Contattaci</option>
+                          <option value="BOOK_TRAVEL">Prenota ora</option>
+                          <option value="SIGN_UP">Iscriviti</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="form-group">
+                      <label for="manualKeywordFilter">Filtra per parola o #hashtag</label>
+                      <input id="manualKeywordFilter" type="text" placeholder="Es: #promo, offerta">
+                    </div>
+                  </div>
+                </details>
+
                 <button class="btn btn-secondary btn-block" id="manualLoadPostsBtn" type="button">
-                  Carica Post dalla Sorgente
+                  Carica Ultimi Post Pubblicati
                 </button>
               </div>
             </div>
 
-            <!-- Right Posts Selection Column -->
             <div class="card-panel">
               <div class="panel-header split">
                 <div class="row-align">
                   <span class="step-num">2</span>
                   <div>
-                    <h3>Seleziona i Post da Sponsorizzare</h3>
-                    <p id="manualPostsSubtitle">Carica i post di una pagina o profilo per iniziare</p>
+                    <h3>Seleziona i Post</h3>
+                    <p id="manualPostsSubtitle">Carica i post del profilo selezionato</p>
                   </div>
                 </div>
                 <div class="row-actions">
-                  <button class="btn btn-ghost btn-xs" id="manualSelectAllBtn" type="button">Seleziona Tutti</button>
-                  <button class="btn btn-ghost btn-xs" id="manualDeselectAllBtn" type="button">Deseleziona</button>
+                  <button class="btn btn-ghost btn-xs" id="manualSelectAllBtn" type="button">Tutti</button>
+                  <button class="btn btn-ghost btn-xs" id="manualDeselectAllBtn" type="button">Nessuno</button>
                 </div>
               </div>
 
               <div class="manual-posts-list" id="manualPostsList">
                 <div class="empty-box">
-                  <p>Seleziona un account pubblicitario e una sorgente a sinistra, poi clicca su <strong>Carica Post dalla Sorgente</strong>.</p>
+                  <p>Scegli il profilo a sinistra e clicca su <strong>Carica Ultimi Post Pubblicati</strong>.</p>
                 </div>
               </div>
 
@@ -354,7 +437,7 @@
                 </div>
                 <button class="btn btn-primary" id="manualSponsorBtn" type="button" disabled>
                   <span class="spinner" id="manualSponsorSpinner" hidden></span>
-                  <span id="manualSponsorText">Sponsorizza Post Selezionati</span>
+                  <span id="manualSponsorText">Sponsorizza Selezionati</span>
                 </button>
               </div>
             </div>
@@ -365,186 +448,201 @@
         <!-- VIEW 4: STORICO & LOG                                          -->
         <!-- ============================================================== -->
         <section class="app-view" id="logsView" role="tabpanel" aria-labelledby="tabBtnLogs" hidden>
-          <div class="dual-tables-grid">
-            <!-- Processed Posts Table -->
-            <div class="card-panel">
-              <div class="panel-header split">
-                <div>
-                  <h3>Post Sponsorizzati (Database Anti-Duplicazione)</h3>
-                  <p>Ogni post registrato qui non verra mai sponsorizzato una seconda volta dalle automazioni.</p>
-                </div>
-                <button class="btn btn-secondary btn-xs" id="refreshLogsBtn" type="button">Aggiorna Dati</button>
-              </div>
+          <div class="section-header">
+            <div>
+              <h2>Storico e Registro Attivita</h2>
+              <p>Consulta le inserzioni create e i controlli periodici effettuati dal sistema.</p>
+            </div>
+            <div class="section-actions">
+              <button class="btn btn-secondary btn-sm" id="refreshLogsBtn" type="button">Aggiorna Dati</button>
+            </div>
+          </div>
 
-              <div class="table-container">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Data</th>
-                      <th>Piattaforma / Sorgente</th>
-                      <th>Post</th>
-                      <th>Inserzione Creata</th>
-                      <th>Stato</th>
-                      <th>Azioni</th>
-                    </tr>
-                  </thead>
-                  <tbody id="processedPostsTableBody">
-                    <!-- Popolato via JS -->
-                  </tbody>
-                </table>
+          <div class="toolbar-bar">
+            <div class="pill-tabs" id="logsSubTabs" role="tablist">
+              <button type="button" class="pill-tab active" data-subtab="processedPane">Post Sponsorizzati</button>
+              <button type="button" class="pill-tab" data-subtab="executionsPane">Log Controlli Automatici</button>
+            </div>
+          </div>
+
+          <div class="card-panel" id="processedPane">
+            <div class="panel-header">
+              <div>
+                <h3>Post Sponsorizzati (Protezione Anti-Duplicati)</h3>
+                <p>I post registrati qui non vengono sponsorizzati due volte. Clicca su "Sblocca" per consentire una nuova sponsorizzazione.</p>
               </div>
             </div>
+            <div class="table-container">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Profilo</th>
+                    <th>Contenuto Post</th>
+                    <th>Inserzione Meta</th>
+                    <th>Stato</th>
+                    <th>Azione</th>
+                  </tr>
+                </thead>
+                <tbody id="processedPostsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
 
-            <!-- Execution Logs Table -->
-            <div class="card-panel">
-              <div class="panel-header">
-                <div>
-                  <h3>Registro Esecuzioni (Cron e Manuali)</h3>
-                  <p>Storico degli ultimi controlli effettuati dal motore automatico.</p>
-                </div>
+          <div class="card-panel" id="executionsPane" hidden>
+            <div class="panel-header">
+              <div>
+                <h3>Registro Controlli Periodici</h3>
+                <p>Cronologia delle verifiche automatiche giornaliere (ore 18:00) e manuali.</p>
               </div>
-
-              <div class="table-container">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Data / Ora</th>
-                      <th>Automazione</th>
-                      <th>Trigger</th>
-                      <th>Post Trovati</th>
-                      <th>Ads Create</th>
-                      <th>Esito</th>
-                    </tr>
-                  </thead>
-                  <tbody id="executionLogsTableBody">
-                    <!-- Popolato via JS -->
-                  </tbody>
-                </table>
-              </div>
+            </div>
+            <div class="table-container">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Data / Ora</th>
+                    <th>Profilo</th>
+                    <th>Origine</th>
+                    <th>Post Letti</th>
+                    <th>Ads Create</th>
+                    <th>Esito</th>
+                  </tr>
+                </thead>
+                <tbody id="executionLogsTableBody"></tbody>
+              </table>
             </div>
           </div>
         </section>
 
         <!-- ============================================================== -->
-        <!-- VIEW 5: GUIDA SETUP HOSTING SENZA SCADENZA & CRON-JOB          -->
+        <!-- VIEW 5: CONNESSIONI & SETUP                                    -->
         <!-- ============================================================== -->
         <section class="app-view" id="guideView" role="tabpanel" aria-labelledby="tabBtnGuide" hidden>
-          <div class="guide-layout">
-            <!-- Card Rinnovo Token Meta 1-Click -->
-            <div class="card-panel guide-card" style="grid-column: 1 / -1;">
+          <div class="section-header">
+            <div>
+              <h2>Connessioni e Impostazioni</h2>
+              <p>Collega Meta Ads, Pubblie.io e verifica la configurazione cloud (Cloudflare Workers + Neon PostgreSQL).</p>
+            </div>
+          </div>
+
+          <div class="connections-grid">
+            <!-- 1. META ADS CONNECTION -->
+            <div class="card-panel connection-card">
               <div class="panel-header split">
                 <div>
-                  <h3>Connessione Facebook Login (Rinnovo Token 60 Giorni)</h3>
-                  <p>Collega o rinnova il tuo token Meta Ads direttamente dal browser e salvalo nel database persistente.</p>
+                  <span class="badge-pill">1. CONNESSIONE PRINCIPALE</span>
+                  <h3>Account Meta Ads (Facebook e Instagram)</h3>
+                  <p id="connMetaDesc">Collega il tuo profilo Business Meta per leggere pagine, profili Instagram e campagne.</p>
                 </div>
-                <a href="/auth/facebook" class="btn btn-primary" id="fbOAuthBtn">
-                  Connetti con Facebook
-                </a>
+                <span class="status-pill" id="connMetaBadge">Verifica...</span>
               </div>
 
-              <div class="guide-steps" style="margin-top: 12px;">
-                <div class="guide-step">
-                  <strong>Valori esatti da incollare nella tua App su Meta for Developers:</strong>
-                  <div class="cron-config-box" style="margin-top: 10px;">
-                    <div class="form-group">
-                      <label>1. Dominio dell'app (Impostazioni App &rarr; Di base &rarr; Domini dell'app)</label>
-                      <div class="copy-input-group">
-                        <input id="guideAppDomain" type="text" readonly value="autosponsorads.tuo-account.workers.dev">
-                        <button class="btn btn-secondary btn-xs" id="copyAppDomainBtn" type="button">Copia Dominio</button>
-                      </div>
-                    </div>
-                    <div class="form-group" style="margin-top: 10px;">
-                      <label>2. URI di reindirizzamento OAuth valido (Facebook Login &rarr; Impostazioni)</label>
-                      <div class="copy-input-group">
-                        <input id="guideOAuthRedirectUrl" type="text" readonly value="https://autosponsorads.tuo-account.workers.dev/auth/callback">
-                        <button class="btn btn-secondary btn-xs" id="copyOAuthRedirectBtn" type="button">Copia URI OAuth</button>
-                      </div>
-                    </div>
-                  </div>
+              <div class="connection-options">
+                <div class="conn-option-box">
+                  <strong>Metodo A — Accesso Rapido con Facebook (60 giorni)</strong>
+                  <p>Rinnova il token con un click dal browser e salvalo nel database persistente.</p>
+                  <a href="/auth/facebook" class="btn btn-primary btn-sm" id="fbOAuthBtn">
+                    Connetti / Rinnova con Facebook
+                  </a>
                 </div>
-                <div class="guide-step" style="margin-top: 12px;">
-                  <strong>Variabili d'ambiente richieste su Cloudflare per il login Facebook:</strong>
-                  <div class="env-vars-list" style="margin-top: 8px;">
-                    <div class="env-item">
-                      <code>META_APP_ID</code>
-                      <span>L'ID della tua App Meta (visibile in alto nella dashboard di Meta for Developers)</span>
-                    </div>
-                    <div class="env-item">
-                      <code>META_APP_SECRET</code>
-                      <span>La chiave segreta dell'App (Impostazioni App &rarr; Di base &rarr; Chiave segreta dell'app)</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
 
-            <div class="card-panel guide-card">
-              <h3>1. Deploy su Cloudflare Workers + Neon PostgreSQL</h3>
-              <p>Il progetto include <code>wrangler.toml</code>, <code>worker.js</code> e <code>.assetsignore</code> preconfigurati per Cloudflare Workers.</p>
-
-              <ol class="guide-steps">
-                <li>
-                  <strong>1. Crea il Database PostgreSQL gratuito su Neon.tech</strong>
-                  <p>Vai su <code>neon.tech</code>, crea un progetto gratuito permanente e copia la stringa di connessione <code>postgresql://...</code> che userai come <code>DATABASE_URL</code>.</p>
-                </li>
-                <li>
-                  <strong>2. Collega il Repository su Cloudflare Dashboard</strong>
-                  <p>Accedi a <code>dash.cloudflare.com</code>, apri <strong>Workers &amp; Pages &rarr; Create &rarr; Workers &rarr; Import a repository</strong>, seleziona il tuo repository GitHub e lascia il comando di deploy predefinito <code>npx wrangler deploy</code>.</p>
-                </li>
-                <li>
-                  <strong>3. Inserisci le Variabili d'Ambiente su Cloudflare</strong>
-                  <p>Nel tuo Worker su Cloudflare vai in <strong>Settings &rarr; Variables and Secrets</strong> e aggiungi:</p>
-                  <div class="env-vars-list">
-                    <div class="env-item">
-                      <code>DATABASE_URL</code>
-                      <span>La stringa PostgreSQL di Neon.tech (salva automazioni, decisioni timeline, log e token per sempre)</span>
-                    </div>
-                    <div class="env-item">
-                      <code>META_ACCESS_TOKEN</code>
-                      <span>Il tuo System User Token o Long-Lived Token di Meta Ads</span>
-                    </div>
-                    <div class="env-item">
-                      <code>PUBBLIE_API_KEY</code>
-                      <span>La chiave API di Pubblie (opzionale, salvabile anche dalla dashboard)</span>
-                    </div>
-                    <div class="env-item">
-                      <code>CRON_SECRET</code>
-                      <span>Una password segreta a tua scelta (es. <code>mio_segreto_2025</code>) per proteggere l'endpoint cron</span>
-                    </div>
-                    <div class="env-item">
-                      <code>APP_PASSWORD</code>
-                      <span>Opzionale: imposta la Master Password (default preconfigurato: <code>Salernitana:86</code>)</span>
-                    </div>
-                  </div>
-                </li>
-              </ol>
-            </div>
-
-            <div class="card-panel guide-card">
-              <h3>2. Esecuzione Automatica Ogni Giorno alle 18:00</h3>
-              <p>Il file <code>wrangler.toml</code> attiva in automatico il Cron Trigger nativo di Cloudflare ogni giorno alle <strong>ore 18:00 (ora italiana)</strong>.</p>
-
-              <div class="cron-config-box">
-                <div class="form-group">
-                  <label>URL da chiamare (se usi anche cron-job.org)</label>
+                <div class="conn-option-box">
+                  <strong>Metodo B — Incolla Token Manuale o System User Token</strong>
+                  <p>Incolla direttamente un Access Token Meta (es. token permanente da Business Manager).</p>
                   <div class="copy-input-group">
-                    <input id="guideCronUrl" type="text" readonly value="https://autosponsorads.tuo-account.workers.dev/api/cron/check-and-sponsor">
-                    <button class="btn btn-secondary btn-xs" id="copyCronUrlBtn" type="button">Copia URL</button>
+                    <input id="manualMetaTokenInput" type="password" placeholder="EAABwzLixnjYBO...">
+                    <button class="btn btn-secondary btn-sm" id="saveMetaTokenBtn" type="button">Verifica e Salva</button>
                   </div>
                 </div>
+              </div>
 
-                <div class="cron-specs">
-                  <div class="spec-row">
-                    <span class="spec-key">Cron Trigger Nativo Cloudflare:</span>
-                    <code class="spec-val">Ogni giorno alle 18:00 ora italiana (0 16,17 * * *)</code>
+              <details class="advanced-box" style="margin-top: 12px;">
+                <summary>Parametri OAuth per Meta for Developers</summary>
+                <div class="advanced-box-body">
+                  <div class="form-group">
+                    <label for="guideAppDomain">Dominio dell'app (Impostazioni App &rarr; Di base)</label>
+                    <div class="copy-input-group">
+                      <input id="guideAppDomain" type="text" readonly value="">
+                      <button class="btn btn-secondary btn-xs" id="copyAppDomainBtn" type="button">Copia</button>
+                    </div>
                   </div>
-                  <div class="spec-row">
-                    <span class="spec-key">Metodo HTTP (per cron esterno):</span>
-                    <code class="spec-val">POST</code> (oppure <code>GET</code>)
+                  <div class="form-group">
+                    <label for="guideOAuthRedirectUrl">URI di reindirizzamento OAuth valido</label>
+                    <div class="copy-input-group">
+                      <input id="guideOAuthRedirectUrl" type="text" readonly value="">
+                      <button class="btn btn-secondary btn-xs" id="copyOAuthRedirectBtn" type="button">Copia</button>
+                    </div>
                   </div>
-                  <div class="spec-row">
-                    <span class="spec-key">Header di Sicurezza (per cron esterno):</span>
-                    <code class="spec-val">Authorization: Bearer &lt;IL_TUO_CRON_SECRET&gt;</code>
+                </div>
+              </details>
+
+              <details class="advanced-box" style="margin-top: 10px;">
+                <summary>Filtra Account Pubblicitari Visibili (<span id="visibleAccountsCountLabel">Tutti</span>)</summary>
+                <div class="advanced-box-body">
+                  <p class="form-hint" style="margin: 0 0 8px;">Deseleziona gli account pubblicitari inattivi per mantenere puliti i menu del wizard.</p>
+                  <div class="accounts-visibility-list" id="accountsVisibilityList"></div>
+                </div>
+              </details>
+            </div>
+
+            <!-- 2. PUBBLIE CONNECTION -->
+            <div class="card-panel connection-card">
+              <div class="panel-header split">
+                <div>
+                  <span class="badge-pill">2. CALENDARIO EDITORIALE</span>
+                  <h3>Integrazione Pubblie.io (Per Timeline Post)</h3>
+                  <p>Importa i post programmati e scegli in anticipo quali sponsorizzare nel check delle 18:00.</p>
+                </div>
+                <span class="status-pill" id="connPubblieBadge">Non collegato</span>
+              </div>
+
+              <div class="form-stack">
+                <div class="form-group">
+                  <label for="guidePubblieKeyInput">Personal API Key di Pubblie</label>
+                  <div class="copy-input-group">
+                    <input id="guidePubblieKeyInput" type="password" placeholder="pb_live_xxxxxxxxxxxxxxxx...">
+                    <button class="btn btn-primary btn-sm" id="guideSavePubblieKeyBtn" type="button">Connetti Pubblie</button>
+                  </div>
+                  <small class="form-hint">Trovi la chiave nel tuo account Pubblie.io in Impostazioni &rarr; API Keys.</small>
+                </div>
+
+                <div class="row-actions" style="justify-content: space-between; flex-wrap: wrap;">
+                  <button class="btn btn-secondary btn-sm" id="guideOpenChannelsBtn" type="button">
+                    Setup Guidato Canali Timeline
+                  </button>
+                  <button class="btn btn-danger-ghost btn-xs" id="disconnectPubblieBtn" type="button" hidden>
+                    Scollega Pubblie
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3. CLOUDFLARE WORKERS & CRON 18:00 -->
+            <div class="card-panel connection-card" style="grid-column: 1 / -1;">
+              <div class="panel-header split">
+                <div>
+                  <span class="badge-pill">3. ESECUZIONE AUTOMATICA CLOUD (ORE 18:00)</span>
+                  <h3>Cloudflare Workers + Neon PostgreSQL e Trigger Cron</h3>
+                  <p>Il progetto include <code>wrangler.toml</code> con Cron Trigger nativo giornaliero alle <strong>18:00 ora italiana</strong> (<code>0 16,17 * * *</code>) e supporto webhook esterno.</p>
+                </div>
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="guideCronUrl">URL Webhook Cron Esterno (opzionale)</label>
+                  <div class="copy-input-group">
+                    <input id="guideCronUrl" type="text" readonly value="">
+                    <button class="btn btn-secondary btn-sm" id="copyCronUrlBtn" type="button">Copia URL</button>
+                  </div>
+                  <small class="form-hint">Header: <code>Authorization: Bearer &lt;CRON_SECRET&gt;</code> (oppure <code>?secret=&lt;CRON_SECRET&gt;</code>).</small>
+                </div>
+
+                <div class="form-group">
+                  <label>Variabili d'Ambiente Cloud (Cloudflare / Render)</label>
+                  <div class="cron-specs">
+                    <div class="spec-row"><span><code>DATABASE_URL</code></span><span>PostgreSQL persistente (Neon.tech)</span></div>
+                    <div class="spec-row"><span><code>META_APP_ID</code> / <code>META_APP_SECRET</code></span><span>Per il pulsante Login con Facebook</span></div>
+                    <div class="spec-row"><span><code>CRON_SECRET</code> / <code>APP_PASSWORD</code></span><span>Sicurezza webhook e pannello</span></div>
                   </div>
                 </div>
               </div>
@@ -552,404 +650,476 @@
           </div>
         </section>
       </main>
-
-      <!-- ============================================================== -->
-      <!-- RIGHT SIDEBAR: MINIMAL STATUS (ONLY NEXT CHECK & ACTIVE AUTOS) -->
-      <!-- ============================================================== -->
-      <aside class="status-panel" id="statusPanel" aria-label="Riepilogo rapido">
-        <div class="status-cards-stack">
-          <!-- Prossimo Check -->
-          <div class="kpi-card" id="kpiNextCheckCard">
-            <span class="kpi-label">Prossimo Check</span>
-            <strong class="kpi-value timer-display" id="kpiNextCheckTimer">--:--:--</strong>
-            <span class="kpi-sub" id="kpiNextCheckSub">Ogni giorno alle 18:00</span>
-          </div>
-
-          <!-- Automazioni Attive -->
-          <div class="kpi-card">
-            <span class="kpi-label">Automazioni Attive</span>
-            <div class="kpi-value-row">
-              <strong class="kpi-value" id="kpiActiveAutomations">0</strong>
-              <span class="kpi-sub" id="kpiTotalAutomations">su 0 totali</span>
-            </div>
-          </div>
-        </div>
-      </aside>
     </div>
 
-    <!-- ============================================================== -->
-    <!-- MODAL: CREA / MODIFICA AUTOMAZIONE                             -->
-    <!-- ============================================================== -->
+    <!-- ================================================================== -->
+    <!-- GUIDED WIZARD 1: AGGIUNGI / MODIFICA PROFILO META (3 PASSI)        -->
+    <!-- ================================================================== -->
     <div class="modal-backdrop" id="automationModal" hidden>
-      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-dialog wizard-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
         <div class="modal-header">
-          <h3 id="modalTitle">Nuova Regola di Automazione</h3>
-          <button class="modal-close" id="closeAutoModalBtn" type="button" aria-label="Chiudi">Chiudi</button>
+          <div>
+            <span class="badge-pill" id="autoWizardBadge">CONFIGURAZIONE GUIDATA PROFILO</span>
+            <h3 id="modalTitle">Aggiungi Nuovo Profilo</h3>
+          </div>
+          <button class="modal-close" id="closeAutoModalBtn" type="button" aria-label="Chiudi">✕</button>
         </div>
 
-        <form id="automationForm" class="modal-body">
+        <!-- Visual 3-Step Stepper -->
+        <div class="wizard-stepper" id="autoWizardStepper">
+          <button type="button" class="wizard-step-tab active" data-step="1">
+            <span class="wiz-num">1</span>
+            <span class="wiz-label">Profilo Social</span>
+          </button>
+          <div class="wizard-step-line"></div>
+          <button type="button" class="wizard-step-tab" data-step="2">
+            <span class="wiz-num">2</span>
+            <span class="wiz-label">Campagna Meta</span>
+          </button>
+          <div class="wizard-step-line"></div>
+          <button type="button" class="wizard-step-tab" data-step="3">
+            <span class="wiz-num">3</span>
+            <span class="wiz-label">Regole e Conferma</span>
+          </button>
+        </div>
+
+        <form id="automationForm" class="modal-body" novalidate>
           <input type="hidden" id="autoId">
 
-          <div class="form-group">
-            <label for="autoName">Nome Regola / Cliente <span class="req">*</span></label>
-            <input id="autoName" type="text" required placeholder="Es: Ristorante Rossi - Instagram Promo">
-          </div>
+          <div class="wizard-error-box" id="autoWizardError" hidden></div>
 
-          <div class="form-section-divider">
-            <span>1. Sorgente dei Post da Monitorare (Solo Formato POST)</span>
-          </div>
+          <!-- ==================== WIZARD STEP 1 ==================== -->
+          <div class="wizard-pane" id="autoWizStep1">
+            <p class="wizard-intro">
+              Scegli l'account pubblicitario del cliente e indica quale Pagina Facebook o Profilo Instagram monitorare.
+            </p>
 
-          <div class="form-row-2">
             <div class="form-group">
-              <label for="autoAdAccount">Account Pubblicitario Meta <span class="req">*</span></label>
+              <label for="autoAdAccount">Account Pubblicitario Cliente <span class="req">*</span></label>
               <select id="autoAdAccount" required></select>
+              <small class="form-hint">Seleziona l'account Meta Ads su cui verranno create le inserzioni.</small>
             </div>
 
             <div class="form-group">
-              <label for="autoPlatform">Piattaforma da Monitorare <span class="req">*</span></label>
-              <select id="autoPlatform" required>
-                <option value="Facebook">Pagina Facebook (POST)</option>
-                <option value="Instagram">Profilo Instagram (POST)</option>
+              <label>Quale canale social vuoi monitorare? <span class="req">*</span></label>
+              <div class="choice-cards-2" id="autoPlatformCards">
+                <button type="button" class="choice-card active" data-platform="Instagram">
+                  <span class="platform-tag ig">INSTAGRAM</span>
+                  <strong>Profilo Instagram Business</strong>
+                  <small>Sponsorizza automaticamente i nuovi post del feed Instagram.</small>
+                </button>
+                <button type="button" class="choice-card" data-platform="Facebook">
+                  <span class="platform-tag fb">FACEBOOK</span>
+                  <strong>Pagina Facebook</strong>
+                  <small>Sponsorizza automaticamente i nuovi post pubblicati sulla pagina.</small>
+                </button>
+              </div>
+              <select id="autoPlatform" hidden>
+                <option value="Instagram" selected>Instagram</option>
+                <option value="Facebook">Facebook</option>
               </select>
             </div>
-          </div>
 
-          <div class="form-group">
-            <label for="autoSource">Seleziona Pagina Facebook o Account Instagram <span class="req">*</span></label>
-            <select id="autoSource" required></select>
-          </div>
-
-          <div class="form-row-2">
             <div class="form-group">
-              <label for="autoKeywords">Inclusione: Hashtag o Parole Chiave (Opzionale)</label>
-              <input id="autoKeywords" type="text" placeholder="Es: #adv, #sponsor (vuoto = tutti i nuovi post)">
-              <small class="form-hint">Se compilato, sponsorizza solo i post che contengono almeno una di queste parole.</small>
+              <label for="autoSource">Seleziona il Profilo / Pagina <span class="req">*</span></label>
+              <select id="autoSource" required></select>
+              <small class="form-hint" id="autoSourceHint">Vengono mostrati i profili collegati all'account pubblicitario scelto.</small>
             </div>
 
             <div class="form-group">
-              <label for="autoExcludeKeywords">Esclusione: Non sponsorizzare se contiene (Opzionale)</label>
-              <input id="autoExcludeKeywords" type="text" placeholder="Es: #nosponsor, #organico, avviso">
-              <small class="form-hint">Se un post contiene una di queste parole o hashtag, verra saltato.</small>
+              <label for="autoName">Nome identificativo del Profilo <span class="req">*</span></label>
+              <input id="autoName" type="text" required placeholder="Es: Ristorante Rossi — Instagram">
+              <small class="form-hint">Un nome chiaro per riconoscere subito questo cliente nell'elenco.</small>
             </div>
           </div>
 
-          <div class="form-section-divider">
-            <span>2. Destinazione su Meta Ads</span>
-          </div>
+          <!-- ==================== WIZARD STEP 2 ==================== -->
+          <div class="wizard-pane" id="autoWizStep2" hidden>
+            <p class="wizard-intro">
+              Indica in quale Campagna e Gruppo di Inserzioni (AdSet) pubblicare automaticamente i nuovi post.
+            </p>
 
-          <div class="form-row-2">
             <div class="form-group">
-              <label for="autoCampaign">Campagna Meta <span class="req">*</span></label>
+              <label for="autoCampaign">Campagna Meta Ads <span class="req">*</span></label>
               <select id="autoCampaign" required></select>
             </div>
 
             <div class="form-group">
-              <label for="autoAdset">Gruppo di Inserzioni (AdSet) <span class="req">*</span></label>
+              <div class="label-with-action">
+                <label for="autoAdset">Gruppo di Inserzioni (AdSet) <span class="req">*</span></label>
+                <button type="button" class="btn-link" id="autoCloneAdsetInlineBtn" title="Crea subito una copia attiva del gruppo inserzioni selezionato">
+                  + Duplica questo AdSet su Meta
+                </button>
+              </div>
               <select id="autoAdset" required></select>
+              <small class="form-hint">Il budget, il pubblico e i posizionamenti vengono ereditati da questo Gruppo di Inserzioni.</small>
+            </div>
+
+            <div class="smart-cta-box" id="autoSmartCtaBox">
+              <div class="smart-cta-notice" id="autoObjectiveNotice" hidden>
+                <strong>Campagna con obiettivo Traffico / Conversioni rilevata:</strong>
+                <span>Meta richiede obbligatoriamente un URL di destinazione (pulsante CTA) per creare inserzioni in questa campagna.</span>
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="autoCtaLink">URL Sito Web / Link Pulsante (Opzionale)</label>
+                  <input id="autoCtaLink" type="url" placeholder="https://www.sito-cliente.it">
+                  <small class="form-hint">Lascia vuoto per campagne Interazione; compilalo per campagne Traffico.</small>
+                </div>
+
+                <div class="form-group">
+                  <label for="autoCtaType">Testo Pulsante (CTA)</label>
+                  <select id="autoCtaType">
+                    <option value="LEARN_MORE" selected>Scopri di piu</option>
+                    <option value="SHOP_NOW">Acquista ora</option>
+                    <option value="CONTACT_US">Contattaci</option>
+                    <option value="BOOK_TRAVEL">Prenota ora</option>
+                    <option value="SIGN_UP">Iscriviti</option>
+                    <option value="WATCH_MORE">Guarda di piu</option>
+                  </select>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div class="form-row-2">
-            <div class="form-group">
-              <label for="autoAdsetFullStrategy">Se il Gruppo Inserzioni raggiunge 50/50 Ads</label>
-              <select id="autoAdsetFullStrategy">
-                <option value="ROTATE_OLDEST" selected>Archivia l'inserzione piu vecchia e inserisci la nuova</option>
-                <option value="CLONE_EXISTING_ADSET">Duplica da un Gruppo Inserzioni modello e continua</option>
-                <option value="CREATE_NEW_ADSET">Duplica il Gruppo Inserzioni corrente e continua</option>
-                <option value="STOP_AND_ALERT">Ferma e segnala avviso nel log</option>
-              </select>
-              <small class="form-hint">Meta consente massimo 50 inserzioni per ogni Gruppo di Inserzioni.</small>
-            </div>
+          <!-- ==================== WIZARD STEP 3 ==================== -->
+          <div class="wizard-pane" id="autoWizStep3" hidden>
+            <p class="wizard-intro">
+              Scegli quali post sponsorizzare e verifica il riepilogo prima di attivare il profilo.
+            </p>
 
             <div class="form-group">
-              <label for="autoRule">Regola Automatica Meta (Opzionale)</label>
-              <select id="autoRule">
-                <option value="">Nessuna regola automatica</option>
-              </select>
-            </div>
-          </div>
-
-          <!-- Extra options when cloning/creating a new AdSet on 50-ads limit -->
-          <div class="form-row-2" id="autoCloneOptionsRow" style="display: none; background: rgba(0, 255, 102, 0.05); padding: 12px; border-radius: 6px; border: 1px solid rgba(0, 255, 102, 0.25);">
-            <div class="form-group">
-              <label for="autoCloneSourceAdset">Gruppo Inserzioni Modello da Duplicare</label>
-              <select id="autoCloneSourceAdset">
-                <option value="">Usa lo stesso Gruppo Inserzioni selezionato sopra</option>
-              </select>
-              <small class="form-hint">Scegli quale AdSet della campagna copiare (budget, target, posizionamenti).</small>
+              <label>Quali post pubblicati vuoi sponsorizzare?</label>
+              <div class="choice-cards-2" id="autoFilterModeCards">
+                <button type="button" class="choice-card active" data-filter-mode="ALL">
+                  <strong>Tutti i nuovi post</strong>
+                  <small>Ogni nuovo POST pubblicato d'ora in poi verra sponsorizzato (escluse Storie e Reel).</small>
+                </button>
+                <button type="button" class="choice-card" data-filter-mode="KEYWORDS">
+                  <strong>Solo con hashtag / parole</strong>
+                  <small>Sponsorizza solo i post che contengono uno specifico hashtag (es. #adv, #promo).</small>
+                </button>
+              </div>
             </div>
 
-            <div class="form-group">
-              <label for="autoCloneNamePattern">Nome del Nuovo Gruppo Inserzioni</label>
-              <input id="autoCloneNamePattern" type="text" value="{adset} - Auto {date}" placeholder="Es: {adset} - Auto {date}">
-              <small class="form-hint">Variabili: <code>{adset}</code> (nome originale), <code>{date}</code> (data creazione). Creato sempre ATTIVO.</small>
-            </div>
-          </div>
-
-          <div class="form-section-divider">
-            <span>3. Pianificazione e Parametri Inserzione</span>
-          </div>
-
-          <div class="form-row-2">
-            <div class="form-group">
-              <label for="autoInterval">Pianificazione Controllo e Sponsorizzazione</label>
-              <select id="autoInterval">
-                <option value="24" selected>Ogni giorno alle ore 18:00</option>
-                <option value="12">Ogni 12 Ore (2 volte al giorno)</option>
-                <option value="6">Ogni 6 Ore</option>
-                <option value="3">Ogni 3 Ore</option>
-                <option value="1">Ogni Ora</option>
-              </select>
+            <div class="form-group" id="autoKeywordsBox" hidden>
+              <label for="autoKeywords">Hashtag o parole chiave richieste</label>
+              <input id="autoKeywords" type="text" placeholder="Es: #sponsor, #promo, offerta">
+              <small class="form-hint">Separa piu parole o hashtag con una virgola. Basta che il post ne contenga almeno una.</small>
             </div>
 
-            <div class="form-group">
-              <label for="autoStartTime">Sponsorizza solo post pubblicati a partire da:</label>
-              <input id="autoStartTime" type="datetime-local">
-              <small class="form-hint">Protezione Non-Retroattiva: i post pubblicati prima di questa data verranno ignorati.</small>
-            </div>
-          </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="autoInterval">Pianificazione controllo</label>
+                <select id="autoInterval">
+                  <option value="24" selected>Ogni giorno alle ore 18:00 (Consigliato)</option>
+                  <option value="12">Ogni 12 Ore</option>
+                  <option value="6">Ogni 6 Ore</option>
+                  <option value="3">Ogni 3 Ore</option>
+                  <option value="1">Ogni Ora</option>
+                  <option value="0.5">Ogni 30 Minuti</option>
+                  <option value="0.25">Ogni 15 Minuti</option>
+                </select>
+              </div>
 
-          <div class="form-row-2">
-            <div class="form-group">
-              <label for="autoAdStatus">Stato Inserzione alla Creazione</label>
-              <select id="autoAdStatus">
-                <option value="ACTIVE" selected>Attiva Subito (ACTIVE)</option>
-                <option value="PAUSED">In Pausa (PAUSED)</option>
-              </select>
-            </div>
-
-            <div class="form-group">
-              <label for="autoNamePattern">Formato Nome Inserzione</label>
-              <input id="autoNamePattern" type="text" value="ADV - {platform} - {post}" placeholder="ADV - {platform} - {post}">
-              <small class="form-hint">Variabili: <code>{platform}</code>, <code>{post}</code>, <code>{date}</code>, <code>{id}</code></small>
-            </div>
-          </div>
-
-          <div class="form-row-2">
-            <div class="form-group">
-              <label for="autoCtaLink">URL di Destinazione / Link CTA (Per Campagne Traffico)</label>
-              <input id="autoCtaLink" type="url" placeholder="Es: https://www.tuosito.it (Opzionale)">
-              <small class="form-hint">Obbligatorio se la campagna ha obiettivo Traffico / Click sul link (evita errore Meta #1443128).</small>
+              <div class="form-group">
+                <label for="autoAdStatus">Stato inserzioni create</label>
+                <select id="autoAdStatus">
+                  <option value="ACTIVE" selected>Attive Subito (Automatico)</option>
+                  <option value="PAUSED">In Pausa (Approva manualmente su Meta)</option>
+                </select>
+              </div>
             </div>
 
-            <div class="form-group">
-              <label for="autoCtaType">Pulsante Call To Action (CTA)</label>
-              <select id="autoCtaType">
-                <option value="LEARN_MORE" selected>Scopri di piu (LEARN_MORE)</option>
-                <option value="SHOP_NOW">Acquista ora (SHOP_NOW)</option>
-                <option value="BOOK_TRAVEL">Prenota ora (BOOK_TRAVEL)</option>
-                <option value="CONTACT_US">Contattaci (CONTACT_US)</option>
-                <option value="SIGN_UP">Iscriviti (SIGN_UP)</option>
-                <option value="WATCH_MORE">Guarda di piu (WATCH_MORE)</option>
-              </select>
-            </div>
-          </div>
+            <details class="advanced-box">
+              <summary>Opzioni avanzate (Esclusioni, Limite 50 Ads, Regole Meta, Data inizio)</summary>
+              <div class="advanced-box-body">
+                <div class="form-row-2">
+                  <div class="form-group">
+                    <label for="autoExcludeKeywords">Salta post se contiene queste parole</label>
+                    <input id="autoExcludeKeywords" type="text" placeholder="Es: #nosponsor, #organico">
+                  </div>
+                  <div class="form-group">
+                    <label for="autoStartTime">Sponsorizza solo post usciti dopo il:</label>
+                    <input id="autoStartTime" type="datetime-local">
+                  </div>
+                </div>
 
-          <div class="form-group checkbox-group">
+                <div class="form-row-2">
+                  <div class="form-group">
+                    <label for="autoAdsetFullStrategy">Se l'AdSet raggiunge il limite Meta di 50 Ads</label>
+                    <select id="autoAdsetFullStrategy">
+                      <option value="ROTATE_OLDEST" selected>Archivia l'ad piu vecchia e inserisci la nuova</option>
+                      <option value="CREATE_NEW_ADSET">Duplica l'AdSet corrente e continua</option>
+                      <option value="CLONE_EXISTING_ADSET">Duplica da un AdSet modello e continua</option>
+                      <option value="STOP_AND_ALERT">Ferma e avvisa nel registro</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="autoRule">Regola Automatica Meta (Opzionale)</label>
+                    <select id="autoRule">
+                      <option value="">Nessuna regola automatica</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-row-2" id="autoCloneOptionsRow" hidden>
+                  <div class="form-group">
+                    <label for="autoCloneSourceAdset">AdSet modello da duplicare</label>
+                    <select id="autoCloneSourceAdset">
+                      <option value="">Usa lo stesso AdSet selezionato</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="autoCloneNamePattern">Nome nuovo AdSet duplicato</label>
+                    <input id="autoCloneNamePattern" type="text" value="{adset} - Auto {date}">
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="autoNamePattern">Formato nome inserzioni</label>
+                  <input id="autoNamePattern" type="text" value="ADV - {platform} - {post}">
+                  <small class="form-hint">Variabili: <code>{platform}</code>, <code>{post}</code>, <code>{date}</code>, <code>{id}</code></small>
+                </div>
+              </div>
+            </details>
+
+            <div class="wizard-summary-card" id="autoWizardSummary"></div>
+
             <label class="switch-label">
               <input type="checkbox" id="autoEnabled" checked>
-              <span>Regola Attiva (avvia il monitoraggio automatico)</span>
+              <span><strong>Attiva subito il monitoraggio</strong> (i post pubblicati in passato non verranno mai toccati)</span>
             </label>
           </div>
 
-          <div class="modal-footer">
+          <div class="modal-footer wizard-footer">
             <button class="btn btn-ghost" id="cancelAutoModalBtn" type="button">Annulla</button>
-            <button class="btn btn-primary" id="saveAutoBtn" type="submit">
-              <span class="spinner" id="saveAutoSpinner" hidden></span>
-              <span>Salva Regola di Automazione</span>
-            </button>
+            <div class="wizard-nav-btns">
+              <button class="btn btn-secondary" id="autoWizPrevBtn" type="button" hidden>&larr; Indietro</button>
+              <button class="btn btn-primary" id="autoWizNextBtn" type="button">Continua &rarr;</button>
+              <button class="btn btn-primary" id="saveAutoBtn" type="submit" hidden>
+                <span class="spinner" id="saveAutoSpinner" hidden></span>
+                <span id="saveAutoBtnLabel">Salva e Attiva Profilo</span>
+              </button>
+            </div>
           </div>
         </form>
       </div>
     </div>
 
-    <!-- ============================================================== -->
-    <!-- MODAL: CONFIGURAZIONE PUBBLIE & MAPPATURA CANALI               -->
-    <!-- ============================================================== -->
+    <!-- ================================================================== -->
+    <!-- GUIDED WIZARD 2: PUBBLIE & COLLEGAMENTO CANALI TIMELINE            -->
+    <!-- ================================================================== -->
     <div class="modal-backdrop" id="pubblieModal" hidden>
-      <div class="modal-dialog modal-lg" role="dialog" aria-modal="true" aria-labelledby="pubblieModalTitle">
+      <div class="modal-dialog modal-lg wizard-dialog" role="dialog" aria-modal="true" aria-labelledby="pubblieModalTitle">
         <div class="modal-header">
           <div>
-            <h3 id="pubblieModalTitle">Collegamento Pubblie e Mappatura Canali Meta</h3>
-            <p class="modal-subtitle">Sincronizza il calendario editoriale Pubblie con le tue campagne Meta Ads (solo post standard Facebook e Instagram).</p>
+            <span class="badge-pill">TIMELINE POST &amp; PUBBLIE.IO</span>
+            <h3 id="pubblieModalTitle">Setup Guidato Canali Timeline</h3>
           </div>
-          <button class="modal-close" id="closePubblieModalBtn" type="button" aria-label="Chiudi">Chiudi</button>
+          <button class="modal-close" id="closePubblieModalBtn" type="button" aria-label="Chiudi">✕</button>
+        </div>
+
+        <div class="modal-subnav" id="pubblieModalTabs">
+          <div class="pill-tabs" style="background: transparent; border: none; padding: 0;">
+            <button type="button" class="pill-tab active" data-pmtab="pmTabWizard">+ Collega Canale (Guidato)</button>
+            <button type="button" class="pill-tab" data-pmtab="pmTabMappings">Canali Collegati <span class="pill-count" id="pmMappingsCount">0</span></button>
+            <button type="button" class="pill-tab" data-pmtab="pmTabVisibility">Progetti Visibili</button>
+          </div>
+          <button class="btn btn-secondary btn-xs" id="autoMapPubblieBtn" type="button" title="Abbina automaticamente i canali Pubblie ai tuoi Profili Meta attivi">
+            Sincronizza in 1-Click dai Profili
+          </button>
         </div>
 
         <div class="modal-body">
-          <!-- Step 1: API Key & Live Connection Status -->
-          <div class="form-section-divider" style="margin-top: 0;">
-            <span>1. Stato Connessione e Chiave API Pubblie</span>
-          </div>
-
-          <div class="pubblie-conn-banner" id="pubblieConnBanner">
-            <div class="pubblie-conn-info">
-              <div class="pubblie-conn-title-row">
-                <span class="status-indicator" id="pubblieModalDot"></span>
-                <strong id="pubblieModalConnState">Verifica connessione...</strong>
-              </div>
-              <span class="pubblie-conn-meta" id="pubblieModalConnMeta">Configura la tua API Key per importare i progetti e i canali social da Pubblie.</span>
-            </div>
-            <div class="pubblie-conn-actions">
-              <button class="btn btn-secondary btn-xs" id="autoMapPubblieBtn" type="button" title="Abbina automaticamente i canali Facebook e Instagram di Pubblie alle tue regole di Automazione Meta">
-                Sincronizza Canali da Automazioni
-              </button>
-            </div>
-          </div>
-
-          <div class="form-row-2" style="align-items: flex-end; margin-top: 12px;">
-            <div class="form-group" style="grid-column: 1 / -1;">
-              <label for="pubblieApiKeyInput">Aggiorna o sostituisci API Key di Pubblie (Bearer Token)</label>
+          <!-- TAB 1: GUIDED CHANNEL WIZARD -->
+          <div id="pmTabWizard">
+            <div class="pubblie-key-gate" id="pubblieKeyGate" hidden>
+              <h4>Passo Preliminare: Collega il tuo account Pubblie.io</h4>
+              <p>Inserisci la tua Personal API Key di Pubblie per leggere progetti, canali social e calendario editoriale.</p>
               <div class="copy-input-group">
-                <input id="pubblieApiKeyInput" type="password" placeholder="Inserisci nuova API Key Pubblie per aggiornare...">
-                <button class="btn btn-primary btn-sm" id="savePubblieKeyBtn" type="button">Salva e Connetti</button>
+                <input id="pubblieApiKeyInput" type="password" placeholder="pb_live_xxxxxxxxxxxxxxxxxxxxxxxx...">
+                <button class="btn btn-primary btn-sm" id="savePubblieKeyBtn" type="button">Connetti e Continua</button>
               </div>
-              <small class="form-hint">La chiave API viene custodita nel database persistente e filtra in automatico Storie, Reel e canali non-Meta.</small>
+              <small class="form-hint">Su Pubblie.io vai in Impostazioni Account &rarr; API Keys e genera una nuova chiave.</small>
+            </div>
+
+            <div id="pubblieWizardWrap">
+              <div class="wizard-stepper compact-stepper" id="pmWizardStepper">
+                <button type="button" class="wizard-step-tab active" data-pmstep="1">
+                  <span class="wiz-num">1</span>
+                  <span class="wiz-label">Canale Pubblie</span>
+                </button>
+                <div class="wizard-step-line"></div>
+                <button type="button" class="wizard-step-tab" data-pmstep="2">
+                  <span class="wiz-num">2</span>
+                  <span class="wiz-label">Campagna Meta</span>
+                </button>
+                <div class="wizard-step-line"></div>
+                <button type="button" class="wizard-step-tab" data-pmstep="3">
+                  <span class="wiz-num">3</span>
+                  <span class="wiz-label">Automazione</span>
+                </button>
+              </div>
+
+              <div class="wizard-error-box" id="pmWizardError" hidden></div>
+
+              <form id="pubblieMappingForm" novalidate>
+                <div class="wizard-pane" id="pmStep1">
+                  <p class="wizard-intro">Scegli il Progetto cliente su Pubblie e il relativo canale Facebook o Instagram.</p>
+                  <div class="form-group">
+                    <label for="mapPubblieProject">Progetto / Cliente Pubblie <span class="req">*</span></label>
+                    <select id="mapPubblieProject" required></select>
+                  </div>
+                  <div class="form-group">
+                    <label for="mapPubblieChannel">Canale Facebook o Instagram nel Progetto <span class="req">*</span></label>
+                    <select id="mapPubblieChannel" required></select>
+                    <small class="form-hint" id="mapPubblieChannelHint">Vengono mostrati solo i canali Facebook e Instagram compatibili con Meta Ads.</small>
+                  </div>
+                </div>
+
+                <div class="wizard-pane" id="pmStep2" hidden>
+                  <p class="wizard-intro">Scegli su quale Campagna e Gruppo di Inserzioni Meta sponsorizzare i post di questo canale.</p>
+                  <div class="form-group">
+                    <label for="mapMetaAdAccount">Account Pubblicitario Meta <span class="req">*</span></label>
+                    <select id="mapMetaAdAccount" required></select>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="mapMetaCampaign">Campagna Meta <span class="req">*</span></label>
+                      <select id="mapMetaCampaign" required></select>
+                    </div>
+                    <div class="form-group">
+                      <label for="mapMetaAdset">Gruppo di Inserzioni (AdSet) <span class="req">*</span></label>
+                      <select id="mapMetaAdset" required></select>
+                    </div>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="mapCtaLink">URL Sito Web / Link CTA (Per Campagne Traffico)</label>
+                      <input id="mapCtaLink" type="url" placeholder="https://www.sito-cliente.it (Opzionale)">
+                    </div>
+                    <div class="form-group">
+                      <label for="mapCtaType">Pulsante CTA</label>
+                      <select id="mapCtaType">
+                        <option value="LEARN_MORE" selected>Scopri di piu</option>
+                        <option value="SHOP_NOW">Acquista ora</option>
+                        <option value="CONTACT_US">Contattaci</option>
+                        <option value="BOOK_TRAVEL">Prenota ora</option>
+                        <option value="SIGN_UP">Iscriviti</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="wizard-pane" id="pmStep3" hidden>
+                  <p class="wizard-intro">Decidi il comportamento predefinito nella Timeline e collega il monitoraggio automatico delle 18:00.</p>
+
+                  <label class="switch-label card-switch">
+                    <input type="checkbox" id="mapAutoSponsor" checked>
+                    <div>
+                      <strong>Includi di default i nuovi post programmati</strong>
+                      <small>I post appariranno nella Timeline gia pronti come "Da Sponsorizzare" (potrai escludere con un click quelli che non vuoi).</small>
+                    </div>
+                  </label>
+
+                  <label class="switch-label card-switch" style="margin-top: 10px;">
+                    <input type="checkbox" id="mapCreateAutoCheck" checked>
+                    <div>
+                      <strong>Attiva anche il Profilo Automatico su Meta (Consigliato)</strong>
+                      <small>Crea o collega in automatico la regola che sponsorizza il post alle 18:00 dopo l'uscita.</small>
+                    </div>
+                  </label>
+
+                  <div class="form-group" id="mapMetaSourceBox" style="margin-top: 12px;">
+                    <label for="mapMetaSource">Seleziona la Pagina FB / Profilo IG corrispondente su Meta <span class="req">*</span></label>
+                    <select id="mapMetaSource"></select>
+                    <small class="form-hint">Serve al motore automatico per leggere il post pubblicato e creare l'inserzione.</small>
+                  </div>
+
+                  <div class="form-group" id="mapExistingAutoBox" style="margin-top: 12px;" hidden>
+                    <label for="mapMetaAutomation">Oppure collega a un Profilo esistente (Opzionale)</label>
+                    <select id="mapMetaAutomation">
+                      <option value="">Nessuno (solo visualizzazione Timeline)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="wizard-inline-footer">
+                  <button class="btn btn-secondary btn-sm" id="pmPrevBtn" type="button" hidden>&larr; Indietro</button>
+                  <div style="margin-left: auto; display: flex; gap: 8px;">
+                    <button class="btn btn-primary btn-sm" id="pmNextBtn" type="button">Continua &rarr;</button>
+                    <button class="btn btn-primary btn-sm" id="pmSubmitBtn" type="submit" hidden>Salva Collegamento Canale</button>
+                  </div>
+                </div>
+              </form>
             </div>
           </div>
 
-          <!-- Step 2: Channel Mapping -->
-          <div class="form-section-divider">
-            <span>2. Associa un Canale Pubblie (Facebook o Instagram) a Meta Ads</span>
+          <!-- TAB 2: MAPPED CHANNELS LIST -->
+          <div id="pmTabMappings" hidden>
+            <div class="table-container">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Canale Pubblie</th>
+                    <th>Campagna e Gruppo Meta</th>
+                    <th>Default Timeline</th>
+                    <th>Azioni</th>
+                  </tr>
+                </thead>
+                <tbody id="pubblieMappingsTableBody"></tbody>
+              </table>
+            </div>
           </div>
 
-          <form id="pubblieMappingForm" class="mapping-form-box">
-            <div class="form-row-2">
-              <div class="form-group">
-                <label for="mapPubblieProject">Progetto Pubblie Attivo <span class="req">*</span></label>
-                <select id="mapPubblieProject" required>
-                  <option value="">Caricamento progetti...</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="mapPubblieChannel">Canale Meta nel Progetto (Solo FB / IG) <span class="req">*</span></label>
-                <select id="mapPubblieChannel" required>
-                  <option value="">Seleziona prima un progetto...</option>
-                </select>
-                <small class="form-hint" id="mapPubblieChannelHint">Vengono mostrati solo i canali Facebook e Instagram compatibili con Meta Ads.</small>
-              </div>
+          <!-- TAB 3: PROJECTS VISIBILITY -->
+          <div id="pmTabVisibility" hidden>
+            <p class="form-hint" style="margin-top: 0;">Nascondi i progetti vecchi o di test per mantenere pulita la Timeline Post.</p>
+            <div class="table-container">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Progetto Pubblie</th>
+                    <th>Team</th>
+                    <th>Stato</th>
+                    <th>Azione</th>
+                  </tr>
+                </thead>
+                <tbody id="pubblieProjectsVisibilityBody"></tbody>
+              </table>
             </div>
-
-            <div class="form-row-2">
-              <div class="form-group">
-                <label for="mapMetaAdAccount">Account Pubblicitario Meta <span class="req">*</span></label>
-                <select id="mapMetaAdAccount" required></select>
-              </div>
-              <div class="form-group">
-                <label for="mapMetaCampaign">Campagna Meta <span class="req">*</span></label>
-                <select id="mapMetaCampaign" required></select>
-              </div>
-            </div>
-
-            <div class="form-row-2">
-              <div class="form-group">
-                <label for="mapMetaAdset">Gruppo di Inserzioni (AdSet) <span class="req">*</span></label>
-                <select id="mapMetaAdset" required></select>
-              </div>
-              <div class="form-group">
-                <label for="mapMetaAutomation">Collega a Regola di Automazione Esistente (Opzionale)</label>
-                <select id="mapMetaAutomation">
-                  <option value="">Nessuna (usa parametri campagna/AdSet selezionati)</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="form-row-2">
-              <div class="form-group">
-                <label for="mapCtaLink">URL di Destinazione / Link Sito Web (Opzionale)</label>
-                <input id="mapCtaLink" type="url" placeholder="Es: https://www.tuosito.it (richiesto solo per campagne Traffico/Click)">
-              </div>
-              <div class="form-group">
-                <label for="mapCtaType">Tipo Pulsante Call To Action (CTA)</label>
-                <select id="mapCtaType">
-                  <option value="LEARN_MORE" selected>Scopri di piu (LEARN_MORE)</option>
-                  <option value="SHOP_NOW">Acquista ora (SHOP_NOW)</option>
-                  <option value="BOOK_TRAVEL">Prenota ora (BOOK_TRAVEL)</option>
-                  <option value="CONTACT_US">Contattaci (CONTACT_US)</option>
-                  <option value="SIGN_UP">Iscriviti (SIGN_UP)</option>
-                  <option value="WATCH_MORE">Guarda di piu (WATCH_MORE)</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="mapping-form-footer">
-              <label class="switch-label">
-                <input type="checkbox" id="mapAutoSponsor" checked>
-                <span>Includi automaticamente i nuovi post di questo canale nel Flow delle 18:00</span>
-              </label>
-              <button class="btn btn-primary btn-sm" type="submit">Salva Mappatura Canale</button>
-            </div>
-          </form>
-
-          <!-- Step 3: Active Mappings List -->
-          <div class="form-section-divider">
-            <span>3. Mappature Canali Attive</span>
-          </div>
-          <div class="table-container" style="max-height: 240px; overflow-y: auto;">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Progetto e Canale Pubblie</th>
-                  <th>Account e Campagna Meta</th>
-                  <th>Gruppo Inserzioni (AdSet)</th>
-                  <th>Default Flow</th>
-                  <th>Azioni</th>
-                </tr>
-              </thead>
-              <tbody id="pubblieMappingsTableBody">
-                <tr><td colspan="5" style="text-align:center; color: var(--text-muted);">Nessuna mappatura configurata.</td></tr>
-              </tbody>
-            </table>
-          </div>
-
-          <!-- Step 4: Visibilita Progetti nella Timeline -->
-          <div class="form-section-divider">
-            <span>4. Visibilita Progetti nella Timeline Flow</span>
-          </div>
-          <p style="font-size: 0.82rem; color: var(--text-secondary); margin: 0 0 10px 0;">
-            Scegli quali progetti Pubblie mostrare nella Timeline Flow e quali nascondere.
-          </p>
-          <div class="table-container" style="max-height: 220px; overflow-y: auto;">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Progetto Pubblie</th>
-                  <th>Team</th>
-                  <th>Stato nella Timeline</th>
-                  <th>Azione</th>
-                </tr>
-              </thead>
-              <tbody id="pubblieProjectsVisibilityBody">
-                <tr><td colspan="4" style="text-align:center; color: var(--text-muted);">Caricamento progetti...</td></tr>
-              </tbody>
-            </table>
           </div>
         </div>
 
         <div class="modal-footer">
-          <button class="btn btn-secondary" id="donePubblieModalBtn" type="button">Chiudi</button>
+          <button class="btn btn-ghost" id="donePubblieModalBtn" type="button">Chiudi</button>
         </div>
       </div>
     </div>
 
-    <!-- ============================================================== -->
-    <!-- MODAL: CAMBIA DESTINAZIONE META ADS PER SINGOLO POST           -->
-    <!-- ============================================================== -->
+    <!-- ================================================================== -->
+    <!-- MODAL: DESTINAZIONE PERSONALIZZATA SINGOLO POST TIMELINE           -->
+    <!-- ================================================================== -->
     <div class="modal-backdrop" id="postTargetModal" hidden>
-      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="postTargetModalTitle" style="max-width: 600px;">
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="postTargetModalTitle" style="max-width: 560px;">
         <div class="modal-header">
-          <h3 id="postTargetModalTitle">Destinazione Meta Ads per questo Post</h3>
-          <button class="modal-close" id="closePostTargetModalBtn" type="button" aria-label="Chiudi">Chiudi</button>
+          <div>
+            <span class="badge-pill">SINGOLO POST</span>
+            <h3 id="postTargetModalTitle">Cambia Campagna per questo Post</h3>
+          </div>
+          <button class="modal-close" id="closePostTargetModalBtn" type="button" aria-label="Chiudi">✕</button>
         </div>
 
         <form id="postTargetForm" class="modal-body">
           <input type="hidden" id="ptPostId">
-          <p style="font-size: 0.85rem; color: var(--text-secondary); margin-top: 0;">
-            Seleziona su quale Campagna e Gruppo di Inserzioni (AdSet) vuoi sponsorizzare questo specifico post.
+          <p class="wizard-intro" style="margin: 0;">
+            Scegli una Campagna e un Gruppo di Inserzioni specifici solo per questo post.
           </p>
 
           <div class="form-group">
-            <label for="ptAdAccount">Account Pubblicitario Meta <span class="req">*</span></label>
+            <label for="ptAdAccount">Account Pubblicitario <span class="req">*</span></label>
             <select id="ptAdAccount" required></select>
           </div>
 
@@ -965,8 +1135,8 @@
 
           <div class="form-row-2">
             <div class="form-group">
-              <label for="ptCtaLink">URL di Destinazione / Link CTA (Opzionale)</label>
-              <input id="ptCtaLink" type="url" placeholder="Es: https://www.tuosito.it">
+              <label for="ptCtaLink">URL Link CTA (Opzionale)</label>
+              <input id="ptCtaLink" type="url" placeholder="https://www.tuosito.it">
             </div>
 
             <div class="form-group">
@@ -974,24 +1144,24 @@
               <select id="ptCtaType">
                 <option value="LEARN_MORE">Scopri di piu</option>
                 <option value="SHOP_NOW">Acquista ora</option>
-                <option value="BOOK_TRAVEL">Prenota ora</option>
                 <option value="CONTACT_US">Contattaci</option>
+                <option value="BOOK_TRAVEL">Prenota ora</option>
                 <option value="SIGN_UP">Iscriviti</option>
               </select>
             </div>
           </div>
 
-          <div class="modal-footer">
-            <button class="btn btn-ghost" id="resetPostTargetBtn" type="button">Ripristina Default Canale</button>
-            <div style="display: flex; gap: 10px;">
-              <button class="btn btn-secondary" id="cancelPostTargetBtn" type="button">Annulla</button>
-              <button class="btn btn-primary" type="submit">Applica a questo Post</button>
+          <div class="modal-footer" style="padding: 14px 0 0; margin-top: 6px;">
+            <button class="btn btn-ghost btn-sm" id="resetPostTargetBtn" type="button">Usa Default Canale</button>
+            <div style="display: flex; gap: 8px;">
+              <button class="btn btn-secondary btn-sm" id="cancelPostTargetBtn" type="button">Annulla</button>
+              <button class="btn btn-primary btn-sm" type="submit">Applica al Post</button>
             </div>
           </div>
         </form>
       </div>
     </div>
 
-    <script src="app.js?v=5.0"></script>
+    <script src="app.js?v=6.0"></script>
   </body>
 </html>

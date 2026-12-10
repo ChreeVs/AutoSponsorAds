@@ -214,6 +214,7 @@ async function setupPostgresSchema() {
       source_name VARCHAR(255) DEFAULT '',
       page_id VARCHAR(128) DEFAULT '',
       ad_account_id VARCHAR(128) NOT NULL,
+      ad_account_name VARCHAR(255) DEFAULT '',
       campaign_id VARCHAR(128) NOT NULL,
       campaign_name VARCHAR(255) DEFAULT '',
       adset_id VARCHAR(128) NOT NULL,
@@ -222,7 +223,7 @@ async function setupPostgresSchema() {
       rule_name VARCHAR(255) DEFAULT '',
       ad_name_pattern VARCHAR(255) DEFAULT 'ADV - {platform} - {post}',
       ad_status VARCHAR(32) DEFAULT 'PAUSED',
-      check_interval_hours INTEGER DEFAULT 12,
+      check_interval_hours DOUBLE PRECISION DEFAULT 12,
       filter_keywords VARCHAR(255) DEFAULT '',
       exclude_keywords VARCHAR(255) DEFAULT '',
       start_time TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -240,6 +241,7 @@ async function setupPostgresSchema() {
     ALTER TABLE automations ADD COLUMN IF NOT EXISTS adset_clone_source_id VARCHAR(128) DEFAULT '';
     ALTER TABLE automations ADD COLUMN IF NOT EXISTS adset_clone_name_pattern VARCHAR(255) DEFAULT '';
     ALTER TABLE automations ADD COLUMN IF NOT EXISTS exclude_keywords VARCHAR(255) DEFAULT '';
+    ALTER TABLE automations ADD COLUMN IF NOT EXISTS ad_account_name VARCHAR(255) DEFAULT '';
 
     CREATE TABLE IF NOT EXISTS processed_posts (
       id SERIAL PRIMARY KEY,
@@ -329,6 +331,10 @@ async function setupPostgresSchema() {
     ALTER TABLE timeline_decisions ADD COLUMN IF NOT EXISTS post_text TEXT DEFAULT '';
     ALTER TABLE timeline_decisions ADD COLUMN IF NOT EXISTS post_permalink TEXT DEFAULT '';
   `);
+
+  try {
+    await pgPool.query("ALTER TABLE automations ALTER COLUMN check_interval_hours TYPE DOUBLE PRECISION USING check_interval_hours::double precision;");
+  } catch {}
 }
 
 function setupSqliteSchema() {
@@ -342,6 +348,7 @@ function setupSqliteSchema() {
       source_name TEXT DEFAULT '',
       page_id TEXT DEFAULT '',
       ad_account_id TEXT NOT NULL,
+      ad_account_name TEXT DEFAULT '',
       campaign_id TEXT NOT NULL,
       campaign_name TEXT DEFAULT '',
       adset_id TEXT NOT NULL,
@@ -350,7 +357,7 @@ function setupSqliteSchema() {
       rule_name TEXT DEFAULT '',
       ad_name_pattern TEXT DEFAULT 'ADV - {platform} - {post}',
       ad_status TEXT DEFAULT 'PAUSED',
-      check_interval_hours INTEGER DEFAULT 12,
+      check_interval_hours REAL DEFAULT 12,
       filter_keywords TEXT DEFAULT '',
       exclude_keywords TEXT DEFAULT '',
       start_time TEXT,
@@ -446,6 +453,7 @@ function setupSqliteSchema() {
   try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN adset_clone_source_id TEXT DEFAULT '';"); } catch {}
   try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN adset_clone_name_pattern TEXT DEFAULT '';"); } catch {}
   try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN exclude_keywords TEXT DEFAULT '';"); } catch {}
+  try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN ad_account_name TEXT DEFAULT '';"); } catch {}
   try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN cta_link TEXT DEFAULT '';"); } catch {}
   try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN cta_type TEXT DEFAULT 'LEARN_MORE';"); } catch {}
   try { sqliteDb.exec("ALTER TABLE pubblie_mappings ADD COLUMN cta_link TEXT DEFAULT '';"); } catch {}
@@ -490,9 +498,12 @@ async function getAutomation(id) {
 
 async function saveAutomation(item) {
   const now = new Date().toISOString();
+  const parsedInterval = Number(item.check_interval_hours);
   const normalized = {
     ...item,
     enabled: item.enabled ?? true,
+    ad_account_name: item.ad_account_name || "",
+    check_interval_hours: (!isNaN(parsedInterval) && parsedInterval > 0) ? parsedInterval : 24,
     start_time: item.start_time || item.created_at || now,
     adset_full_strategy: item.adset_full_strategy || "ROTATE_OLDEST",
     adset_clone_source_id: item.adset_clone_source_id || "",
@@ -509,11 +520,11 @@ async function saveAutomation(item) {
     await pgPool.query(`
       INSERT INTO automations (
         id, name, enabled, platform, source_id, source_name, page_id,
-        ad_account_id, campaign_id, campaign_name, adset_id, adset_name,
+        ad_account_id, ad_account_name, campaign_id, campaign_name, adset_id, adset_name,
         rule_id, rule_name, ad_name_pattern, ad_status, check_interval_hours,
         filter_keywords, exclude_keywords, start_time, adset_full_strategy, adset_clone_source_id, adset_clone_name_pattern,
         cta_link, cta_type, created_at, last_checked_at, last_run_status, last_run_message
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)
       ON CONFLICT (id) DO UPDATE SET
         name = EXCLUDED.name,
         enabled = EXCLUDED.enabled,
@@ -522,6 +533,7 @@ async function saveAutomation(item) {
         source_name = EXCLUDED.source_name,
         page_id = EXCLUDED.page_id,
         ad_account_id = EXCLUDED.ad_account_id,
+        ad_account_name = EXCLUDED.ad_account_name,
         campaign_id = EXCLUDED.campaign_id,
         campaign_name = EXCLUDED.campaign_name,
         adset_id = EXCLUDED.adset_id,
@@ -541,10 +553,10 @@ async function saveAutomation(item) {
         cta_type = EXCLUDED.cta_type
     `, [
       normalized.id, normalized.name, normalized.enabled, normalized.platform, normalized.source_id,
-      normalized.source_name || "", normalized.page_id || "", normalized.ad_account_id,
+      normalized.source_name || "", normalized.page_id || "", normalized.ad_account_id, normalized.ad_account_name || "",
       normalized.campaign_id, normalized.campaign_name || "", normalized.adset_id, normalized.adset_name || "",
       normalized.rule_id || "", normalized.rule_name || "", normalized.ad_name_pattern || "ADV - {platform} - {post}",
-      normalized.ad_status || "PAUSED", normalized.check_interval_hours || 12, normalized.filter_keywords || "",
+      normalized.ad_status || "PAUSED", normalized.check_interval_hours, normalized.filter_keywords || "",
       normalized.exclude_keywords,
       normalized.start_time, normalized.adset_full_strategy, normalized.adset_clone_source_id, normalized.adset_clone_name_pattern,
       normalized.cta_link, normalized.cta_type,
@@ -558,11 +570,11 @@ async function saveAutomation(item) {
     const stmt = sqliteDb.prepare(`
       INSERT INTO automations (
         id, name, enabled, platform, source_id, source_name, page_id,
-        ad_account_id, campaign_id, campaign_name, adset_id, adset_name,
+        ad_account_id, ad_account_name, campaign_id, campaign_name, adset_id, adset_name,
         rule_id, rule_name, ad_name_pattern, ad_status, check_interval_hours,
         filter_keywords, exclude_keywords, start_time, adset_full_strategy, adset_clone_source_id, adset_clone_name_pattern,
         cta_link, cta_type, created_at, last_checked_at, last_run_status, last_run_message
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET
         name = excluded.name,
         enabled = excluded.enabled,
@@ -571,6 +583,7 @@ async function saveAutomation(item) {
         source_name = excluded.source_name,
         page_id = excluded.page_id,
         ad_account_id = excluded.ad_account_id,
+        ad_account_name = excluded.ad_account_name,
         campaign_id = excluded.campaign_id,
         campaign_name = excluded.campaign_name,
         adset_id = excluded.adset_id,
@@ -592,10 +605,10 @@ async function saveAutomation(item) {
 
     stmt.run(
       normalized.id, normalized.name, normalized.enabled ? 1 : 0, normalized.platform, normalized.source_id,
-      normalized.source_name || "", normalized.page_id || "", normalized.ad_account_id,
+      normalized.source_name || "", normalized.page_id || "", normalized.ad_account_id, normalized.ad_account_name || "",
       normalized.campaign_id, normalized.campaign_name || "", normalized.adset_id, normalized.adset_name || "",
       normalized.rule_id || "", normalized.rule_name || "", normalized.ad_name_pattern || "ADV - {platform} - {post}",
-      normalized.ad_status || "PAUSED", normalized.check_interval_hours || 12, normalized.filter_keywords || "",
+      normalized.ad_status || "PAUSED", normalized.check_interval_hours, normalized.filter_keywords || "",
       normalized.exclude_keywords,
       normalized.start_time, normalized.adset_full_strategy, normalized.adset_clone_source_id, normalized.adset_clone_name_pattern,
       normalized.cta_link, normalized.cta_type,
@@ -750,6 +763,76 @@ async function getProcessedPosts(limit = 100) {
     return stmt.all(limit);
   }
   return [...jsonState.processed_posts].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, limit);
+}
+
+async function deleteProcessedPost(postId) {
+  if (!postId) return false;
+  if (dbType === "postgres") {
+    const existing = await pgPool.query("SELECT ad_id FROM processed_posts WHERE post_id = $1", [postId]);
+    const adId = existing.rows[0]?.ad_id || "";
+    await pgPool.query("DELETE FROM processed_posts WHERE post_id = $1", [postId]);
+    if (adId) {
+      await pgPool.query(
+        "UPDATE timeline_decisions SET sponsorship_status = 'INCLUDED', ad_id = '' WHERE (post_id = $1 OR ad_id = $2) AND sponsorship_status = 'SPONSORED'",
+        [postId, adId]
+      );
+    } else {
+      await pgPool.query(
+        "UPDATE timeline_decisions SET sponsorship_status = 'INCLUDED', ad_id = '' WHERE post_id = $1 AND sponsorship_status = 'SPONSORED'",
+        [postId]
+      );
+    }
+    return true;
+  }
+  if (dbType === "sqlite") {
+    const row = sqliteDb.prepare("SELECT ad_id FROM processed_posts WHERE post_id = ?").get(postId);
+    const adId = row?.ad_id || "";
+    sqliteDb.prepare("DELETE FROM processed_posts WHERE post_id = ?").run(postId);
+    if (adId) {
+      sqliteDb.prepare(
+        "UPDATE timeline_decisions SET sponsorship_status = 'INCLUDED', ad_id = '' WHERE (post_id = ? OR ad_id = ?) AND sponsorship_status = 'SPONSORED'"
+      ).run(postId, adId);
+    } else {
+      sqliteDb.prepare(
+        "UPDATE timeline_decisions SET sponsorship_status = 'INCLUDED', ad_id = '' WHERE post_id = ? AND sponsorship_status = 'SPONSORED'"
+      ).run(postId);
+    }
+    return true;
+  }
+  const found = jsonState.processed_posts.find(p => p.post_id === postId);
+  const adId = found?.ad_id || "";
+  jsonState.processed_posts = jsonState.processed_posts.filter(p => p.post_id !== postId);
+  if (jsonState.timeline_decisions) {
+    for (const dec of Object.values(jsonState.timeline_decisions)) {
+      if ((dec.post_id === postId || (adId && dec.ad_id === adId)) && dec.sponsorship_status === "SPONSORED") {
+        dec.sponsorship_status = "INCLUDED";
+        dec.ad_id = "";
+      }
+    }
+  }
+  saveJsonStore();
+  return true;
+}
+
+async function updateProcessedPostsRuleApplied(adIds, applied = true) {
+  if (!Array.isArray(adIds) || !adIds.length) return;
+  if (dbType === "postgres") {
+    await pgPool.query("UPDATE processed_posts SET rule_applied = $1 WHERE ad_id = ANY($2::text[])", [Boolean(applied), adIds]);
+    return;
+  }
+  if (dbType === "sqlite") {
+    const stmt = sqliteDb.prepare("UPDATE processed_posts SET rule_applied = ? WHERE ad_id = ?");
+    for (const id of adIds) {
+      stmt.run(applied ? 1 : 0, String(id));
+    }
+    return;
+  }
+  for (const p of jsonState.processed_posts) {
+    if (adIds.includes(p.ad_id)) {
+      p.rule_applied = Boolean(applied);
+    }
+  }
+  saveJsonStore();
 }
 
 async function recordLog(data) {
@@ -1070,14 +1153,30 @@ async function deletePubblieMapping(id) {
 // Timeline Decisions CRUD (Included vs Excluded from Sponsorship Flow)
 // -----------------------------------------------------------------------------
 
+function parseCustomTarget(raw) {
+  if (!raw) return null;
+  if (typeof raw === "object") {
+    return (raw.ad_account_id || raw.campaign_id || raw.adset_id) ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === "null" || trimmed === "{}") return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && (parsed.ad_account_id || parsed.campaign_id || parsed.adset_id)) {
+        return parsed;
+      }
+    } catch {}
+  }
+  return null;
+}
+
 async function getTimelineDecisions() {
   if (dbType === "postgres") {
     const res = await pgPool.query("SELECT * FROM timeline_decisions");
     const map = {};
     for (const r of res.rows) {
-      let customTarget = {};
-      try { customTarget = r.custom_target ? JSON.parse(r.custom_target) : {}; } catch {}
-      map[r.post_id] = { ...r, custom_target: customTarget };
+      map[r.post_id] = { ...r, custom_target: parseCustomTarget(r.custom_target) };
     }
     return map;
   }
@@ -1086,13 +1185,16 @@ async function getTimelineDecisions() {
     const rows = stmt.all();
     const map = {};
     for (const r of rows) {
-      let customTarget = {};
-      try { customTarget = r.custom_target ? JSON.parse(r.custom_target) : {}; } catch {}
-      map[r.post_id] = { ...r, custom_target: customTarget };
+      map[r.post_id] = { ...r, custom_target: parseCustomTarget(r.custom_target) };
     }
     return map;
   }
-  return jsonState.timeline_decisions || {};
+  const rawMap = jsonState.timeline_decisions || {};
+  const map = {};
+  for (const [k, v] of Object.entries(rawMap)) {
+    map[k] = { ...v, custom_target: parseCustomTarget(v.custom_target) };
+  }
+  return map;
 }
 
 async function getTimelineDecision(postId) {
@@ -1101,19 +1203,16 @@ async function getTimelineDecision(postId) {
     const res = await pgPool.query("SELECT * FROM timeline_decisions WHERE post_id = $1", [postId]);
     const r = res.rows[0];
     if (!r) return null;
-    let customTarget = {};
-    try { customTarget = r.custom_target ? JSON.parse(r.custom_target) : {}; } catch {}
-    return { ...r, custom_target: customTarget };
+    return { ...r, custom_target: parseCustomTarget(r.custom_target) };
   }
   if (dbType === "sqlite") {
     const stmt = sqliteDb.prepare("SELECT * FROM timeline_decisions WHERE post_id = ?");
     const r = stmt.get(postId);
     if (!r) return null;
-    let customTarget = {};
-    try { customTarget = r.custom_target ? JSON.parse(r.custom_target) : {}; } catch {}
-    return { ...r, custom_target: customTarget };
+    return { ...r, custom_target: parseCustomTarget(r.custom_target) };
   }
-  return jsonState.timeline_decisions?.[postId] || null;
+  const r = jsonState.timeline_decisions?.[postId];
+  return r ? { ...r, custom_target: parseCustomTarget(r.custom_target) } : null;
 }
 
 async function saveTimelineDecision(postId, data = {}) {
@@ -1122,7 +1221,10 @@ async function saveTimelineDecision(postId, data = {}) {
   const source = data.source || "pubblie";
   const projectId = data.project_id || "";
   const channelId = data.channel_id || "";
-  const customTargetStr = typeof data.custom_target === "object" ? JSON.stringify(data.custom_target) : (data.custom_target || "");
+  const resetCustomTarget = Boolean(data.reset_custom_target);
+  const parsedCt = resetCustomTarget ? null : parseCustomTarget(data.custom_target);
+  const customTargetStr = resetCustomTarget ? "__CLEAR__" : (parsedCt ? JSON.stringify(parsedCt) : "");
+  const insertCustomTargetStr = parsedCt ? JSON.stringify(parsedCt) : "";
   const adId = data.ad_id || "";
   const notes = data.notes || "";
 
@@ -1130,43 +1232,41 @@ async function saveTimelineDecision(postId, data = {}) {
   const postPermalink = data.post_permalink || data.postPermalink || "";
 
   if (dbType === "postgres") {
-    try {
+    const runPgUpsert = async () => {
       await pgPool.query(`
         INSERT INTO timeline_decisions (
           post_id, source, project_id, channel_id, sponsorship_status, custom_target, ad_id, notes, post_text, post_permalink, updated_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         ON CONFLICT (post_id) DO UPDATE SET
+          source = CASE WHEN EXCLUDED.source <> '' AND EXCLUDED.source <> 'pubblie' THEN EXCLUDED.source ELSE timeline_decisions.source END,
+          project_id = CASE WHEN EXCLUDED.project_id <> '' THEN EXCLUDED.project_id ELSE timeline_decisions.project_id END,
+          channel_id = CASE WHEN EXCLUDED.channel_id <> '' THEN EXCLUDED.channel_id ELSE timeline_decisions.channel_id END,
           sponsorship_status = EXCLUDED.sponsorship_status,
-          custom_target = CASE WHEN EXCLUDED.custom_target <> '' THEN EXCLUDED.custom_target ELSE timeline_decisions.custom_target END,
+          custom_target = CASE
+            WHEN $12 = '__CLEAR__' THEN ''
+            WHEN EXCLUDED.custom_target <> '' THEN EXCLUDED.custom_target
+            ELSE timeline_decisions.custom_target
+          END,
           ad_id = CASE WHEN EXCLUDED.ad_id <> '' THEN EXCLUDED.ad_id ELSE timeline_decisions.ad_id END,
           notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE timeline_decisions.notes END,
           post_text = CASE WHEN EXCLUDED.post_text <> '' THEN EXCLUDED.post_text ELSE timeline_decisions.post_text END,
           post_permalink = CASE WHEN EXCLUDED.post_permalink <> '' THEN EXCLUDED.post_permalink ELSE timeline_decisions.post_permalink END,
           updated_at = EXCLUDED.updated_at
-      `, [postId, source, projectId, channelId, status, customTargetStr, adId, notes, postText, postPermalink, now]);
+      `, [postId, source, projectId, channelId, status, insertCustomTargetStr, adId, notes, postText, postPermalink, now, customTargetStr]);
+    };
+    try {
+      await runPgUpsert();
     } catch (err) {
       if (err.message && (err.message.includes("post_text") || err.message.includes("post_permalink") || err.code === "42703")) {
         console.warn("[DB] Migrazione 'timeline_decisions' eseguita a caldo per PostgreSQL...");
         await pgPool.query("ALTER TABLE timeline_decisions ADD COLUMN IF NOT EXISTS post_text TEXT DEFAULT '';");
         await pgPool.query("ALTER TABLE timeline_decisions ADD COLUMN IF NOT EXISTS post_permalink TEXT DEFAULT '';");
-        await pgPool.query(`
-          INSERT INTO timeline_decisions (
-            post_id, source, project_id, channel_id, sponsorship_status, custom_target, ad_id, notes, post_text, post_permalink, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-          ON CONFLICT (post_id) DO UPDATE SET
-            sponsorship_status = EXCLUDED.sponsorship_status,
-            custom_target = CASE WHEN EXCLUDED.custom_target <> '' THEN EXCLUDED.custom_target ELSE timeline_decisions.custom_target END,
-            ad_id = CASE WHEN EXCLUDED.ad_id <> '' THEN EXCLUDED.ad_id ELSE timeline_decisions.ad_id END,
-            notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE timeline_decisions.notes END,
-            post_text = CASE WHEN EXCLUDED.post_text <> '' THEN EXCLUDED.post_text ELSE timeline_decisions.post_text END,
-            post_permalink = CASE WHEN EXCLUDED.post_permalink <> '' THEN EXCLUDED.post_permalink ELSE timeline_decisions.post_permalink END,
-            updated_at = EXCLUDED.updated_at
-        `, [postId, source, projectId, channelId, status, customTargetStr, adId, notes, postText, postPermalink, now]);
+        await runPgUpsert();
       } else {
         throw err;
       }
     }
-    return { post_id: postId, sponsorship_status: status, updated_at: now };
+    return { post_id: postId, sponsorship_status: status, custom_target: parsedCt, updated_at: now };
   }
 
   if (dbType === "sqlite") {
@@ -1175,34 +1275,59 @@ async function saveTimelineDecision(postId, data = {}) {
         post_id, source, project_id, channel_id, sponsorship_status, custom_target, ad_id, notes, post_text, post_permalink, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (post_id) DO UPDATE SET
+        source = CASE WHEN excluded.source <> '' AND excluded.source <> 'pubblie' THEN excluded.source ELSE timeline_decisions.source END,
+        project_id = CASE WHEN excluded.project_id <> '' THEN excluded.project_id ELSE timeline_decisions.project_id END,
+        channel_id = CASE WHEN excluded.channel_id <> '' THEN excluded.channel_id ELSE timeline_decisions.channel_id END,
         sponsorship_status = excluded.sponsorship_status,
-        custom_target = CASE WHEN excluded.custom_target <> '' THEN excluded.custom_target ELSE timeline_decisions.custom_target END,
+        custom_target = CASE
+          WHEN ? = '__CLEAR__' THEN ''
+          WHEN excluded.custom_target <> '' THEN excluded.custom_target
+          ELSE timeline_decisions.custom_target
+        END,
         ad_id = CASE WHEN excluded.ad_id <> '' THEN excluded.ad_id ELSE timeline_decisions.ad_id END,
         notes = CASE WHEN excluded.notes <> '' THEN excluded.notes ELSE timeline_decisions.notes END,
         post_text = CASE WHEN excluded.post_text <> '' THEN excluded.post_text ELSE timeline_decisions.post_text END,
         post_permalink = CASE WHEN excluded.post_permalink <> '' THEN excluded.post_permalink ELSE timeline_decisions.post_permalink END,
         updated_at = excluded.updated_at
     `);
-    stmt.run(postId, source, projectId, channelId, status, customTargetStr, adId, notes, postText, postPermalink, now);
-    return { post_id: postId, sponsorship_status: status, updated_at: now };
+    stmt.run(postId, source, projectId, channelId, status, insertCustomTargetStr, adId, notes, postText, postPermalink, now, customTargetStr);
+    return { post_id: postId, sponsorship_status: status, custom_target: parsedCt, updated_at: now };
   }
 
   if (!jsonState.timeline_decisions) jsonState.timeline_decisions = {};
+  const prev = jsonState.timeline_decisions[postId] || {};
+  const nextCustomTarget = resetCustomTarget ? null : (parsedCt || parseCustomTarget(prev.custom_target));
   jsonState.timeline_decisions[postId] = {
     post_id: postId,
-    source,
-    project_id: projectId,
-    channel_id: channelId,
+    source: (source && source !== "pubblie") ? source : (prev.source || source || "pubblie"),
+    project_id: projectId || prev.project_id || "",
+    channel_id: channelId || prev.channel_id || "",
     sponsorship_status: status,
-    custom_target: typeof data.custom_target === "object" ? data.custom_target : {},
-    ad_id: adId,
-    notes,
-    post_text: postText,
-    post_permalink: postPermalink,
+    custom_target: nextCustomTarget,
+    ad_id: adId || prev.ad_id || "",
+    notes: notes || prev.notes || "",
+    post_text: postText || prev.post_text || "",
+    post_permalink: postPermalink || prev.post_permalink || "",
     updated_at: now
   };
   saveJsonStore();
   return jsonState.timeline_decisions[postId];
+}
+
+async function deleteTimelineDecision(postId) {
+  if (!postId) return;
+  if (dbType === "postgres") {
+    await pgPool.query("DELETE FROM timeline_decisions WHERE post_id = $1", [postId]);
+    return;
+  }
+  if (dbType === "sqlite") {
+    sqliteDb.prepare("DELETE FROM timeline_decisions WHERE post_id = ?").run(postId);
+    return;
+  }
+  if (jsonState.timeline_decisions) {
+    delete jsonState.timeline_decisions[postId];
+    saveJsonStore();
+  }
 }
 
 function getDbType() {
@@ -1223,6 +1348,8 @@ module.exports = {
   getProcessedPostIds,
   recordProcessedPost,
   getProcessedPosts,
+  deleteProcessedPost,
+  updateProcessedPostsRuleApplied,
   recordLog,
   getLogs,
   getSetting,
@@ -1235,6 +1362,7 @@ module.exports = {
   deletePubblieMapping,
   getTimelineDecisions,
   getTimelineDecision,
-  saveTimelineDecision
+  saveTimelineDecision,
+  deleteTimelineDecision
 };
 
