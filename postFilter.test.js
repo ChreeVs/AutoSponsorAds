@@ -7,9 +7,11 @@ const {
   deduplicateTimelineItems
 } = require("./postFilter");
 
-test("detectMetaPlatform identifies only Facebook and Instagram and rejects external channels", () => {
+test("detectMetaPlatform identifies only Facebook and Instagram (including *_business) and rejects external channels", () => {
   assert.equal(detectMetaPlatform("facebook", "Pagina Ufficiale"), "Facebook");
+  assert.equal(detectMetaPlatform("facebook_business", "Sante Vassallo"), "Facebook");
   assert.equal(detectMetaPlatform("instagram-direct", "Profilo IG"), "Instagram");
+  assert.equal(detectMetaPlatform("instagram_business", "Sante Vassallo"), "Instagram");
   assert.equal(detectMetaPlatform("tiktok", "Account TikTok"), null);
   assert.equal(detectMetaPlatform("linkedin", "Company Page"), null);
   assert.equal(detectMetaPlatform("google-business", "Scheda GMB"), null);
@@ -17,16 +19,23 @@ test("detectMetaPlatform identifies only Facebook and Instagram and rejects exte
   assert.equal(detectMetaPlatform("meta", "TikTok Italia"), null);
 });
 
-test("isStandardPostFormat accepts standard POSTs (including Facebook shared_story and story.php) and rejects Stories, Reels, Shorts, and Live", () => {
+test("isStandardPostFormat accepts Feed POSTs and Video/Reels while strictly rejecting ALL Photo & Video Stories, Shorts, and Live", () => {
   assert.equal(isStandardPostFormat({ id: "1", type: "POST", text: "Nuovo prodotto disponibile" }), true);
   assert.equal(isStandardPostFormat({ id: "2", media_product_type: "FEED", media_type: "IMAGE" }), true);
+  // Video Stories and Photo Stories on Instagram Graph API -> strictly REJECTED
   assert.equal(isStandardPostFormat({ id: "3", media_product_type: "STORY", media_type: "IMAGE" }), false);
-  assert.equal(isStandardPostFormat({ id: "4", media_product_type: "REELS", media_type: "VIDEO" }), false);
+  assert.equal(isStandardPostFormat({ id: "3v", media_product_type: "STORY", media_type: "VIDEO" }), false);
+  // Video Reels on Instagram & Facebook -> ACCEPTED
+  assert.equal(isStandardPostFormat({ id: "4", media_product_type: "REELS", media_type: "VIDEO" }), true);
   assert.equal(isStandardPostFormat({ id: "5", postType: "STORY" }), false);
-  assert.equal(isStandardPostFormat({ id: "6", format: "REEL" }), false);
-  assert.equal(isStandardPostFormat({ id: "7", permalink: "https://www.instagram.com/reel/ABC123/" }), false);
+  assert.equal(isStandardPostFormat({ id: "6", format: "REEL" }), true);
+  assert.equal(isStandardPostFormat({ id: "7", permalink: "https://www.instagram.com/reel/ABC123/" }), true);
+  assert.equal(isStandardPostFormat({ id: "7fb", permalink_url: "https://www.facebook.com/reel/987654321/" }), true);
   assert.equal(isStandardPostFormat({ id: "8", permalink: "https://www.instagram.com/stories/user/123/" }), false);
+  assert.equal(isStandardPostFormat({ id: "8fb", permalink_url: "https://www.facebook.com/stories/123456/" }), false);
   assert.equal(isStandardPostFormat({ id: "9", permalink: "https://www.instagram.com/p/ABC123/" }), true);
+  // External CTA link containing /events/ on a standard post must NOT be rejected
+  assert.equal(isStandardPostFormat({ id: "9ext", type: "POST", link: "https://www.santevassallo.it/events/corso-2026" }), true);
   assert.equal(
     isStandardPostFormat({
       id: "865867900231234_999",
@@ -36,11 +45,12 @@ test("isStandardPostFormat accepts standard POSTs (including Facebook shared_sto
     true
   );
 
-  // Pubblie post detail where all Meta accounts have isStory: true (e.g. PAR daily car stories)
+  // Pubblie video published as Stories on Facebook & Instagram (e.g. PAR daily video stories) -> strictly REJECTED
   assert.equal(
     isStandardPostFormat({
       id: "01a1ab51-044d-7774-a5eb-f52c6a6d0280",
       body: "Nissan Qashqai e-Power Acenta - noleggio a lungo termine",
+      videoIds: ["vid_story_1"],
       accounts: [
         { provider: "facebook", accountName: "Pulzoni Antonelli Rent", isStory: true, isReel: false },
         { provider: "instagram", accountName: "Pulzoni Antonelli | NLT", isStory: true, isReel: false }
@@ -49,7 +59,21 @@ test("isStandardPostFormat accepts standard POSTs (including Facebook shared_sto
     false
   );
 
-  // Pubblie account with externalLink pointing to Instagram story
+  // Pubblie video published as Reel on Sante Vassallo (isStory: false, isReel: true) -> ACCEPTED
+  assert.equal(
+    isStandardPostFormat({
+      id: "sante-reel-01",
+      body: "Nuovo video Sante Vassallo",
+      videoIds: ["vid_reel_1"],
+      accounts: [
+        { provider: "facebook", accountName: "Sante Vassallo", isStory: false, isReel: true },
+        { provider: "instagram", accountName: "Sante Vassallo", isStory: false, isReel: true }
+      ]
+    }),
+    true
+  );
+
+  // Pubblie account with externalLink pointing to Instagram story -> strictly REJECTED
   assert.equal(
     isStandardPostFormat(
       { id: "01a1ab51", body: "Test story" },
@@ -93,6 +117,129 @@ test("findMatchingMetaPost matches published Facebook/Instagram posts by text, e
     effectiveDate: "2026-11-17T10:00:00.000Z"
   });
   assert.equal(matchedByTime?.id, "865867900231234_1817475883039213");
+
+  // Match Instagram Reel by /reel/<shortcode> permalink
+  const igMedia = [
+    {
+      id: "18055599911122233",
+      caption: "Reel motivazionale Sante Vassallo",
+      media_type: "VIDEO",
+      media_product_type: "REELS",
+      permalink: "https://www.instagram.com/reel/DReelSante99/",
+      timestamp: "2026-12-11T09:00:00+0000"
+    }
+  ];
+  const matchedIgReel = findMatchingMetaPost(igMedia, {
+    permalink: "https://www.instagram.com/reel/DReelSante99/?igsh=xyz",
+    postText: ""
+  });
+  assert.equal(matchedIgReel?.id, "18055599911122233");
+});
+
+test("PubblieService.listProjectPosts resolves channels without provider, includes Posts & Reels, and strictly blocks Video Stories & unverified items", async () => {
+  const PubblieService = require("./pubblieService");
+  const pub = new PubblieService({ PUBBLIE_API_KEY: "test_mock_key_only" });
+
+  const tomorrowIso = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+  const santeChannels = [
+    { id: "ch_sante_fb", name: "Sante Vassallo", provider: "facebook_business", metaPlatform: "Facebook", isMetaCompatible: true },
+    { id: "ch_sante_ig", name: "Sante Vassallo", provider: "instagram_business", metaPlatform: "Instagram", isMetaCompatible: true }
+  ];
+
+  // Offline mock: no network request is ever made
+  pub.request = async (reqPath) => {
+    if (reqPath.endsWith("/posts")) {
+      return [
+        // 1. Standard post where summary accounts omit `provider` (only channelId + accountName)
+        {
+          id: "post_std_1",
+          status: "SCHEDULED",
+          scheduleDate: tomorrowIso,
+          accounts: [
+            { channelId: "ch_sante_fb", accountName: "Sante Vassallo" },
+            { channelId: "ch_sante_ig", accountName: "Sante Vassallo" }
+          ]
+        },
+        // 2. Scheduled Video/Reel post using channelIds
+        {
+          id: "post_reel_2",
+          status: "SCHEDULED",
+          scheduledDate: tomorrowIso,
+          channelIds: ["ch_sante_ig"],
+          videoIds: ["v_reel_2"]
+        },
+        // 3. Scheduled Video Story (must be 100% blocked once detail is fetched, and NEVER leaked if unverified!)
+        {
+          id: "post_video_story_3",
+          status: "SCHEDULED",
+          scheduleDate: tomorrowIso,
+          videoIds: ["v_story_3"],
+          accounts: [
+            { channelId: "ch_sante_fb", accountName: "Sante Vassallo" },
+            { channelId: "ch_sante_ig", accountName: "Sante Vassallo" }
+          ]
+        }
+      ];
+    }
+
+    if (reqPath.endsWith("/posts/post_std_1")) {
+      return {
+        id: "post_std_1",
+        body: "Post standard programmato Sante",
+        accounts: [
+          { channelId: "ch_sante_fb", accountName: "Sante Vassallo", isStory: false, isReel: false },
+          { channelId: "ch_sante_ig", accountName: "Sante Vassallo", isStory: false, isReel: false }
+        ]
+      };
+    }
+
+    if (reqPath.endsWith("/posts/post_reel_2")) {
+      return {
+        id: "post_reel_2",
+        body: "Reel video programmato Sante",
+        isReel: true,
+        isStory: false,
+        channelIds: ["ch_sante_ig"],
+        accounts: []
+      };
+    }
+
+    if (reqPath.endsWith("/posts/post_video_story_3")) {
+      return {
+        id: "post_video_story_3",
+        body: "Video pubblicato come Storia 24h",
+        accounts: [
+          { channelId: "ch_sante_fb", accountName: "Sante Vassallo", isStory: true, isReel: false },
+          { channelId: "ch_sante_ig", accountName: "Sante Vassallo", isStory: true, isReel: false }
+        ]
+      };
+    }
+
+    throw new Error(`Unexpected mock path: ${reqPath}`);
+  };
+
+  // Case A: If detailBudget is 0 (unverified), NO unverified post (especially Video Story) may leak!
+  const zeroBudget = { remaining: 0, pendingCount: 0, dirty: false };
+  const unverifiedRes = await pub.listProjectPosts("proj_sante", {
+    projectChannels: santeChannels,
+    detailBudget: zeroBudget
+  });
+  assert.equal(unverifiedRes.length, 0);
+  assert.equal(zeroBudget.pendingCount, 3);
+
+  // Case B: With detail budget available, standard Post AND Video/Reel appear, while Video Story is 100% excluded!
+  const fullBudget = { remaining: 10, pendingCount: 0, dirty: false };
+  const verifiedRes = await pub.listProjectPosts("proj_sante", {
+    projectChannels: santeChannels,
+    detailBudget: fullBudget
+  });
+
+  assert.equal(verifiedRes.length, 2);
+  assert.deepEqual(verifiedRes.map(p => p.id).sort(), ["post_reel_2", "post_std_1"]);
+  const reelNorm = verifiedRes.find(p => p.id === "post_reel_2");
+  assert.equal(reelNorm?.isReel, true);
+  assert.equal(reelNorm?.accounts?.[0]?.provider, "instagram");
+  assert.equal(reelNorm?.accounts?.[0]?.postType, "REEL");
 });
 
 test("deduplicateTimelineItems removes duplicate posts and non-Meta items", () => {

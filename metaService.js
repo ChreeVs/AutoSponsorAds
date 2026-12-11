@@ -459,6 +459,7 @@ class MetaService {
       "id,message,permalink_url,created_time"
     ];
 
+    let feedPayload = null;
     let lastError = null;
     for (const edge of edgesToTry) {
       for (const fields of fieldSetsToTry) {
@@ -470,7 +471,8 @@ class MetaService {
           if (Array.isArray(payload?.data)) {
             payload.data = payload.data.filter(p => isStandardPostFormat(p));
             if (payload.data.length > 0 || edge === edgesToTry[edgesToTry.length - 1]) {
-              return payload;
+              feedPayload = payload;
+              break;
             }
           }
           break;
@@ -478,10 +480,57 @@ class MetaService {
           lastError = err;
         }
       }
+      if (feedPayload) break;
     }
 
-    if (lastError) throw lastError;
-    return { data: [] };
+    // Also include published Facebook Page Reels (`/{pageId}/video_reels`).
+    // Note: Facebook Stories (`video_stories` / `photo_stories`) NEVER appear in `posts`, `published_posts`, or `video_reels`.
+    let reelsItems = [];
+    try {
+      const reelsPayload = await this.graph(`/${pageId}/video_reels`, {
+        fields: "id,description,permalink_url,created_time",
+        limit: String(Math.min(limit, 25))
+      }, pageAccessToken);
+      if (Array.isArray(reelsPayload?.data)) {
+        reelsItems = reelsPayload.data
+          .map(r => {
+            const rawId = String(r.id || "").trim();
+            if (!rawId || !r.created_time) return null;
+            const perm = r.permalink_url
+              ? (r.permalink_url.startsWith("http") ? r.permalink_url : `https://www.facebook.com${r.permalink_url}`)
+              : "";
+            return {
+              id: rawId.includes("_") ? rawId : `${pageId}_${rawId}`,
+              message: r.description || "",
+              permalink_url: perm,
+              created_time: r.created_time
+            };
+          })
+          .filter(r => r && isStandardPostFormat(r));
+      }
+    } catch {
+      // Optional edge: ignore if page has no Reels or token does not expose video_reels
+    }
+
+    if (!feedPayload && reelsItems.length === 0) {
+      if (lastError) throw lastError;
+      return { data: [] };
+    }
+
+    const combined = Array.isArray(feedPayload?.data) ? [...feedPayload.data] : [];
+    const seenSuffixes = new Set(
+      combined.map(p => String(p.id || "").split("_").pop()).filter(Boolean)
+    );
+    for (const reel of reelsItems) {
+      const suffix = String(reel.id || "").split("_").pop();
+      const alreadyByUrl = reel.permalink_url && combined.some(p => p.permalink_url && p.permalink_url === reel.permalink_url);
+      if ((suffix && seenSuffixes.has(suffix)) || alreadyByUrl) continue;
+      if (suffix) seenSuffixes.add(suffix);
+      combined.push(reel);
+    }
+
+    combined.sort((a, b) => new Date(b.created_time || 0).getTime() - new Date(a.created_time || 0).getTime());
+    return { ...(feedPayload || {}), data: combined.slice(0, limit) };
   }
 
   async getInstagramMedia(instagramId, pageId = null, limit = 25) {

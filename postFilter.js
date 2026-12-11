@@ -2,7 +2,7 @@
  * Pure filtering, text normalization, post matching, and deduplication utilities for AutoSponsorAds.
  * Ensures:
  * 1. Only Facebook and Instagram channels are treated as Meta-compatible.
- * 2. Only standard "POST" format items are included/sponsored (excluding Stories, Reels, Shorts, Live, Events).
+ * 2. Standard "POST" and "REEL" / Feed Video items are included/sponsored, while strictly excluding ALL Stories (including Video Stories), YouTube Shorts, Live streams, and Events.
  * 3. Duplicate posts across channels or repeated API entries are deduplicated in Timeline Flow.
  * 4. Published posts on Facebook and Instagram are reliably matched by permalink, normalized text, or scheduled timestamp proximity.
  */
@@ -11,9 +11,13 @@ const NON_META_PROVIDERS = [
   "tiktok",
   "linkedin",
   "youtube",
+  "google-business",
+  "google_business",
+  "googlebusiness",
+  "mybusiness",
+  "my-business",
   "google",
   "gmb",
-  "business",
   "twitter",
   "x.com",
   "pinterest",
@@ -28,17 +32,25 @@ const NON_POST_FORMAT_KEYWORDS = [
   "stories",
   "storia",
   "storie",
-  "reel",
-  "reels",
   "short",
   "shorts",
   "live",
-  "igtv",
   "event",
   "evento",
   "poll",
   "sondaggio",
   "note"
+];
+
+const SOCIAL_HOST_PATTERNS = [
+  "facebook.com",
+  "fb.com",
+  "fb.watch",
+  "instagram.com",
+  "instagr.am",
+  "youtube.com",
+  "youtu.be",
+  "tiktok.com"
 ];
 
 /**
@@ -56,22 +68,22 @@ function detectMetaPlatform(providerStr = "", channelNameStr = "") {
     }
   }
 
-  if (p.includes("insta") || p === "ig") {
+  if (p.includes("insta") || p === "ig" || p.startsWith("ig_") || p.startsWith("ig-")) {
     return "Instagram";
   }
-  if (p.includes("face") || p === "fb") {
+  if (p.includes("face") || p === "fb" || p.startsWith("fb_") || p.startsWith("fb-")) {
     return "Facebook";
   }
 
-  // Fallback check on channel name only if provider is empty or generic "meta"
-  if (!p || p === "meta" || p === "social") {
+  // Fallback check on channel name only if provider is empty or generic
+  if (!p || ["meta", "social", "business", "page", "profile", "feed", "post", "channel"].includes(p)) {
     for (const nonMeta of NON_META_PROVIDERS) {
       if (combined.includes(nonMeta)) return null;
     }
-    if (name.includes("instagram") || name.startsWith("ig ") || name.endsWith(" ig")) {
+    if (name.includes("instagram") || name.startsWith("ig ") || name.endsWith(" ig") || name.includes("(ig)") || name.includes("[instagram]")) {
       return "Instagram";
     }
-    if (name.includes("facebook") || name.startsWith("fb ") || name.endsWith(" fb")) {
+    if (name.includes("facebook") || name.startsWith("fb ") || name.endsWith(" fb") || name.includes("(fb)") || name.includes("[facebook]")) {
       return "Facebook";
     }
   }
@@ -80,50 +92,71 @@ function detectMetaPlatform(providerStr = "", channelNameStr = "") {
 }
 
 /**
- * Checks whether a post object (from Pubblie or Meta Graph API) is strictly a standard "POST"
- * and NOT a Story, Reel, Short, Live stream, or Event.
+ * Checks whether a post object (from Pubblie or Meta Graph API) is a sponsorable Meta Feed Post or Video/Reel,
+ * and strictly NOT a Story (photo or video story), YouTube Short, Live stream, or Event.
  */
 function isStandardPostFormat(post = {}, accountEntry = null) {
   if (!post || typeof post !== "object") return false;
 
-  // 1. Explicit boolean flags on post or accountEntry
+  // 1. Explicit Story / Short boolean flags on accountEntry or post
   if (
-    post.isStory === true ||
-    post.is_story === true ||
-    post.story === true ||
-    post.isReel === true ||
-    post.is_reel === true ||
-    post.isShort === true ||
     accountEntry?.isStory === true ||
     accountEntry?.is_story === true ||
     accountEntry?.story === true ||
-    accountEntry?.isReel === true ||
-    accountEntry?.is_reel === true
+    accountEntry?.isShort === true
   ) {
     return false;
   }
 
-  // 1b. If checking at post level and post.accounts is populated with detailed flags,
-  // reject the post if it has accounts and ALL Meta accounts are Stories or Reels.
+  const accHasExplicitStoryFlag =
+    accountEntry &&
+    (typeof accountEntry.isStory === "boolean" ||
+      typeof accountEntry.is_story === "boolean" ||
+      typeof accountEntry.story === "boolean");
+
+  // 1b. If checking at post level and post.accounts is populated,
+  // inspect per-account flags so a post where ALL Meta accounts are Stories is rejected,
+  // while a post with at least one non-Story Meta account is allowed through for per-account filtering.
   if (!accountEntry && Array.isArray(post.accounts) && post.accounts.length > 0) {
     const metaAccounts = post.accounts.filter(a =>
       detectMetaPlatform(a?.provider || a?.platform || a?.type || "", a?.accountName || a?.name || "") !== null
     );
-    if (metaAccounts.length > 0) {
-      const hasAtLeastOneStandardMetaAccount = metaAccounts.some(a =>
-        isStandardPostFormat({ ...post, accounts: null }, a)
+    const accountsToCheck = metaAccounts.length > 0 ? metaAccounts : post.accounts;
+    const anyExplicitAccountFlag = accountsToCheck.some(
+      a => a && (typeof a.isStory === "boolean" || typeof a.is_story === "boolean" || typeof a.story === "boolean")
+    );
+
+    if (anyExplicitAccountFlag) {
+      const hasAtLeastOneNonStoryAccount = accountsToCheck.some(a =>
+        isStandardPostFormat({ ...post, isStory: false, is_story: false, story: false, accounts: null }, a)
       );
-      if (!hasAtLeastOneStandardMetaAccount) {
+      if (!hasAtLeastOneNonStoryAccount) {
         return false;
       }
+    } else if (
+      post.isStory === true ||
+      post.is_story === true ||
+      post.story === true ||
+      post.isShort === true
+    ) {
+      return false;
     }
+  } else if (
+    !accHasExplicitStoryFlag &&
+    (post.isStory === true ||
+      post.is_story === true ||
+      post.story === true ||
+      post.isShort === true)
+  ) {
+    return false;
   }
 
   // 2. Instagram Graph API media_product_type check
-  // In Instagram Graph API, media_product_type is "FEED", "STORY", "REELS", or "AD"
+  // In Instagram Graph API, media_product_type is "FEED", "REELS", "STORY", or "AD".
+  // Allow FEED and REELS; strictly reject STORY (including video stories) and AD.
   if (post.media_product_type) {
     const mpt = String(post.media_product_type).toUpperCase().trim();
-    if (mpt !== "FEED") {
+    if (mpt !== "FEED" && mpt !== "REELS") {
       return false;
     }
   }
@@ -159,12 +192,12 @@ function isStandardPostFormat(post = {}, accountEntry = null) {
     }
   }
 
-  // 4. Check Facebook attachments media_type / type if present
+  // 4. Check Facebook attachments media_type / type if present (reject stories, shorts, live, events; allow photos, videos, reels)
   const attachments = post.attachments?.data;
   if (Array.isArray(attachments)) {
     for (const att of attachments) {
       const attType = `${att.type || ""} ${att.media_type || ""}`.toLowerCase();
-      for (const banned of ["reel", "reels", "story", "stories", "short", "shorts", "live", "event"]) {
+      for (const banned of ["story", "stories", "short", "shorts", "live", "event"]) {
         const regex = new RegExp(`(^|[^a-z])${banned}([^a-z]|$)`, "i");
         if (regex.test(attType)) {
           return false;
@@ -173,28 +206,36 @@ function isStandardPostFormat(post = {}, accountEntry = null) {
     }
   }
 
-  // 5. Check permalink / externalLink / URL patterns (/stories/, /reel/, /reels/, /shorts/, /live/, /events/)
-  // Note: Facebook feed permalinks often look like `https://www.facebook.com/story.php?story_fbid=...`,
-  // which is a standard feed post, NOT `/stories/`.
-  const urlCandidates = [
+  // 5. Check social permalink / externalLink / URL patterns (/stories/, /shorts/, /live/, /events/)
+  // Note:
+  // - Facebook feed permalinks often look like `https://www.facebook.com/story.php?story_fbid=...` (standard feed post, NOT `/stories/`).
+  // - Instagram & Facebook Reels (`/reel/` or `/reels/`) ARE allowed, while `/stories/` is strictly rejected.
+  // - External non-social CTA links (e.g. client website `/events/...`) are not treated as social format indicators.
+  const socialUrlCandidates = [
     post.permalink,
     post.permalink_url,
     post.externalLink,
-    post.link,
-    post.url,
     accountEntry?.permalink,
     accountEntry?.externalLink,
-    accountEntry?.publishedUrl,
-    accountEntry?.url
+    accountEntry?.publishedUrl
   ].filter(Boolean);
 
-  for (const rawUrl of urlCandidates) {
+  const genericUrlCandidates = [
+    post.link,
+    post.url,
+    accountEntry?.url
+  ]
+    .filter(Boolean)
+    .filter(rawUrl => {
+      const lower = String(rawUrl).toLowerCase();
+      return SOCIAL_HOST_PATTERNS.some(h => lower.includes(h));
+    });
+
+  for (const rawUrl of [...socialUrlCandidates, ...genericUrlCandidates]) {
     const u = String(rawUrl).toLowerCase();
     if (
       u.includes("/stories/") ||
       (u.includes("/story/") && !u.includes("story.php")) ||
-      u.includes("/reel/") ||
-      u.includes("/reels/") ||
       u.includes("/shorts/") ||
       u.includes("/live/") ||
       u.includes("/events/")
@@ -244,10 +285,10 @@ function findMatchingMetaPost(metaPosts = [], target = {}) {
   if (!Array.isArray(metaPosts) || !metaPosts.length) return null;
 
   const targetPermalink = String(target.permalink || "").trim();
-  const igShortcode = targetPermalink.match(/\/p\/([^\/\?]+)/)?.[1];
+  const igShortcode = targetPermalink.match(/\/(?:p|reel|reels)\/([^\/\?]+)/)?.[1];
   const fbStoryFbid =
     targetPermalink.match(/story_fbid=([^&]+)/)?.[1] ||
-    targetPermalink.match(/\/(?:posts|videos|photos)\/(\d+)/)?.[1];
+    targetPermalink.match(/\/(?:posts|videos|photos|reel|reels)\/(\d+)/)?.[1];
 
   // 1. Permalink / shortcode / Facebook post ID match
   if (targetPermalink) {
@@ -345,7 +386,8 @@ function deduplicateTimelineItems(items = []) {
   for (const item of items) {
     if (!item || !item.isMetaCompatible) continue;
     if (item.platform !== "Facebook" && item.platform !== "Instagram") continue;
-    if (item.postFormat && String(item.postFormat).toUpperCase() !== "POST") continue;
+    const fmtUpper = item.postFormat ? String(item.postFormat).toUpperCase() : "POST";
+    if (fmtUpper !== "POST" && fmtUpper !== "REEL") continue;
 
     const rawIdKey = `${item.projectId || ""}::${item.platform}::${item.rawId || item.id}`;
     if (seenByRawPlatform.has(rawIdKey)) {

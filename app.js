@@ -2225,9 +2225,15 @@ function closePubblieModal() {
 // ============================================================================
 // Timeline Feed Loading, Optimistic Updates & Rendering
 // ============================================================================
-async function loadTimelineFeed() {
+let timelineFollowUpTimer = null;
+
+async function loadTimelineFeed(followUpDepth = 0) {
   const spinner = $("#refreshTimelineSpinner");
-  if (spinner) spinner.hidden = false;
+  if (spinner && followUpDepth === 0) spinner.hidden = false;
+  if (followUpDepth === 0 && timelineFollowUpTimer) {
+    clearTimeout(timelineFollowUpTimer);
+    timelineFollowUpTimer = null;
+  }
 
   try {
     const projectId = $("#tlFilterProject")?.value || "";
@@ -2243,10 +2249,19 @@ async function loadTimelineFeed() {
     renderTimelineStats();
     renderUnmappedChannelsBanner();
     renderTimeline();
+
+    // Se ci sono ulteriori post da arricchire (per rispettare il limite di subrequest), completa in background
+    if (Number(res.stats?.pendingEnrichmentCount || 0) > 0 && followUpDepth < 3) {
+      timelineFollowUpTimer = setTimeout(() => {
+        loadTimelineFeed(followUpDepth + 1);
+      }, 350);
+    }
   } catch (err) {
-    showBanner(`Errore caricamento Timeline: ${err.message}`, "error");
+    if (followUpDepth === 0) {
+      showBanner(`Errore caricamento Timeline: ${err.message}`, "error");
+    }
   } finally {
-    if (spinner) spinner.hidden = true;
+    if (spinner && followUpDepth === 0) spinner.hidden = true;
   }
 }
 
@@ -2356,8 +2371,8 @@ function renderTimeline() {
   if (!filtered.length) {
     container.innerHTML = `
       <div class="empty-box">
-        <h3>Nessun post in programma per i filtri attuali</h3>
-        <p>Storie, Reel e canali non-Meta vengono filtrati in automatico. Prova a cambiare filtro (es. "Tutti" o "Prossimi 60 giorni").</p>
+        <h3>Nessun post o Reel in programma per i filtri attuali</h3>
+        <p>Le Storie 24h (foto e video) e i canali non-Meta vengono esclusi in automatico. Prova a cambiare filtro (es. "Tutti" o "Prossimi 60 giorni").</p>
       </div>
     `;
     return;
@@ -2495,7 +2510,7 @@ function renderTimelineRow(item) {
         <div class="tl-thumb">
           ${imgUrl
             ? `<img src="${escapeHtml(thumbUrl)}" data-orig="${escapeHtml(imgUrl)}" width="50" height="50" alt="Anteprima" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="if(this.dataset.orig && this.src !== this.dataset.orig){this.src = this.dataset.orig;}else{this.style.display='none';}">`
-            : `<span class="tl-thumb-placeholder">POST</span>`}
+            : `<span class="tl-thumb-placeholder">${item.isReel ? "REEL" : "POST"}</span>`}
         </div>
         <div class="tl-text-wrap">
           <p class="tl-post-copy" title="${escapeHtml(cleanCopy)}">

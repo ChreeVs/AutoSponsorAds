@@ -955,6 +955,7 @@ async function handleApi(req, res, url) {
       const body = await readJsonBody(req);
       const archivedProjectIds = Array.isArray(body.archivedProjectIds) ? body.archivedProjectIds : [];
       await db.setSetting("archived_pubblie_projects", JSON.stringify(archivedProjectIds));
+      pubblieService.clearCache();
       return json(res, 200, { ok: true, archivedProjectIds });
     }
 
@@ -1024,6 +1025,18 @@ async function handleApi(req, res, url) {
         ...body,
         automation_id: automationIdToLink
       });
+
+      // Se il progetto era stato nascosto in precedenza, rendilo automaticamente visibile quando viene collegato un suo canale
+      try {
+        const rawArchived = await db.getSetting("archived_pubblie_projects");
+        const archivedList = rawArchived ? JSON.parse(rawArchived) : [];
+        if (Array.isArray(archivedList) && archivedList.includes(String(body.project_id))) {
+          const updatedArchived = archivedList.filter(id => id !== String(body.project_id));
+          await db.setSetting("archived_pubblie_projects", JSON.stringify(updatedArchived));
+        }
+      } catch {}
+
+      pubblieService.clearCache();
       return json(res, 200, { ok: true, data: saved, createdAutomation });
     }
 
@@ -1091,6 +1104,7 @@ async function handleApi(req, res, url) {
         }
       }
 
+      pubblieService.clearCache();
       const updatedMappings = await db.getPubblieMappings();
       return json(res, 200, {
         ok: true,
@@ -1103,6 +1117,7 @@ async function handleApi(req, res, url) {
     if (pubblieMappingDeleteMatch && req.method === "DELETE") {
       const id = pubblieMappingDeleteMatch[1];
       await db.deletePubblieMapping(id);
+      pubblieService.clearCache();
       return json(res, 200, { ok: true });
     }
 
@@ -1116,18 +1131,25 @@ async function handleApi(req, res, url) {
       const filterStatus = url.searchParams.get("status") || "";
       const daysAhead = Number(url.searchParams.get("days") || 30);
 
-      const [rawArchived, mappings, decisions, processedPosts, automations] = await Promise.all([
+      const [rawArchived, mappings, decisions, processedPosts, automations, rawDetailCache] = await Promise.all([
         db.getSetting("archived_pubblie_projects"),
         db.getPubblieMappings(),
         db.getTimelineDecisions(),
         db.getProcessedPosts(150),
-        db.getAutomations()
+        db.getAutomations(),
+        db.getSetting("pubblie_detail_cache_v1").catch(() => null)
       ]);
+
+      if (rawDetailCache) {
+        pubblieService.seedDetailCache(rawDetailCache);
+      }
 
       let archivedProjectIds = [];
       try { archivedProjectIds = rawArchived ? JSON.parse(rawArchived) : []; } catch {}
 
       let items = [];
+      let totalPendingEnrichment = 0;
+      let detailCacheDirty = false;
       const now = new Date();
       const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
       const fromDate = startOfToday.toISOString();
@@ -1136,210 +1158,276 @@ async function handleApi(req, res, url) {
       if (pubblieService.getApiKey()) {
         try {
           const allUserProjects = await pubblieService.listProjects().catch(() => []);
-          const projectMap = new Map(allUserProjects.map(p => [p.id, p]));
+          const projectMap = new Map(allUserProjects.map(p => [String(p.id), p]));
+          const mappedProjectIdSet = new Set(mappings.map(m => String(m.project_id || "")).filter(Boolean));
 
           let projectIds = [];
           if (filterProjectId) {
-            projectIds = [filterProjectId];
+            projectIds = [String(filterProjectId)];
           } else {
-            projectIds = allUserProjects
-              .map(p => p.id)
-              .filter(id => !archivedProjectIds.includes(id));
+            const combinedIds = new Set([
+              ...Array.from(mappedProjectIdSet),
+              ...allUserProjects.map(p => String(p.id))
+            ]);
+            projectIds = Array.from(combinedIds).filter(id => id && !archivedProjectIds.includes(id));
+            // Prioritizza sempre i progetti con canali collegati (es. Sante Vassallo) rispetto ai progetti non ancora collegati
+            projectIds.sort((a, b) => {
+              const aMapped = mappedProjectIdSet.has(a) ? 1 : 0;
+              const bMapped = mappedProjectIdSet.has(b) ? 1 : 0;
+              return bMapped - aMapped;
+            });
           }
 
-          const perProjectItems = await Promise.all(
-            projectIds.map(async (pId) => {
-              const localItems = [];
-              try {
-                const [posts, projectChannels] = await Promise.all([
-                  pubblieService.listProjectPosts(pId, { dateFrom: fromDate, dateTo: toDate }),
-                  pubblieService.listProjectChannels(pId).catch(() => [])
-                ]);
-                const mappedChannels = mappings.filter(m => m.project_id === pId);
-                const projectObj = projectMap.get(pId);
-                const projectNameFallback = projectObj ? `${projectObj.name}${projectObj.teamName ? ` (${projectObj.teamName})` : ""}` : `Progetto ${pId}`;
-                const normProjName = normalizeTextForMatch(projectObj?.name || "");
+          // Fase 1: Carica i canali di tutti i progetti attivi a piccoli blocchi (evita 429 e garantisce i metadati canali a tutti i progetti)
+          const channelsByProject = new Map();
+          const channelBatchSize = 4;
+          for (let i = 0; i < projectIds.length; i += channelBatchSize) {
+            const slice = projectIds.slice(i, i + channelBatchSize);
+            await Promise.all(
+              slice.map(async (pId) => {
+                const chs = await pubblieService.listProjectChannels(pId).catch(() => []);
+                channelsByProject.set(pId, chs);
+              })
+            );
+          }
 
-                for (const p of posts) {
-                  // Scarta qualsiasi contenuto che non sia un "POST" standard (es. Story, Reel, Short, Live)
-                  if (!isStandardPostFormat(p)) continue;
+          // Budget totale di chiamate dettaglio /api/v1/posts/{id} per restare sempre sotto il limite di 50 subrequest di Cloudflare Workers
+          let globalDetailRemaining = filterProjectId
+            ? 36
+            : Math.max(12, 42 - (1 + projectIds.length * 2));
 
-                  const postDate = p.scheduleDateTime || p.publishedAt || now.toISOString();
+          // Fase 2: Carica ed arricchisce i post per ogni progetto (con distribuzione equa del budget dettagli)
+          const perProjectItems = [];
+          for (let idx = 0; idx < projectIds.length; idx++) {
+            const pId = projectIds[idx];
+            const remainingProjects = Math.max(1, projectIds.length - idx);
+            const isMappedProj = mappedProjectIdSet.has(pId);
+            const fairShare = filterProjectId
+              ? globalDetailRemaining
+              : Math.min(
+                  globalDetailRemaining,
+                  Math.max(isMappedProj ? 6 : 3, Math.ceil(globalDetailRemaining / remainingProjects) + (isMappedProj ? 3 : 0))
+                );
 
-                  // Ricostruisci i canali destinatari reali senza mai inventare un fallback "meta" per canali esterni
-                  const rawAccounts = Array.isArray(p.accounts) ? [...p.accounts] : [];
-                  if (Array.isArray(p.channelIds) && p.channelIds.length > 0) {
-                    for (const cid of p.channelIds) {
-                      const chMatch = (projectChannels || []).find(c => c.id === cid);
-                      if (chMatch && detectMetaPlatform(chMatch.provider, chMatch.name)) {
-                        const alreadyListed = rawAccounts.some(a =>
-                          (a.channelId && a.channelId === cid) ||
-                          (a.accountName && chMatch.name && a.accountName.toLowerCase() === chMatch.name.toLowerCase())
-                        );
-                        if (!alreadyListed) {
-                          rawAccounts.push({
-                            provider: chMatch.provider || "",
-                            accountName: chMatch.name || "",
-                            channelId: chMatch.id,
-                            postType: "POST"
-                          });
-                        }
+            const projectBudget = {
+              remaining: Math.max(0, fairShare),
+              pendingCount: 0,
+              dirty: false
+            };
+
+            const localItems = [];
+            try {
+              const projectChannels = channelsByProject.get(pId) || [];
+              const posts = await pubblieService.listProjectPosts(pId, {
+                dateFrom: fromDate,
+                dateTo: toDate,
+                projectChannels,
+                detailBudget: projectBudget
+              });
+
+              const usedFromBudget = Math.max(0, fairShare - projectBudget.remaining);
+              globalDetailRemaining = Math.max(0, globalDetailRemaining - usedFromBudget);
+              totalPendingEnrichment += projectBudget.pendingCount || 0;
+              if (projectBudget.dirty) detailCacheDirty = true;
+
+              const mappedChannels = mappings.filter(m => String(m.project_id) === pId);
+              const projectObj = projectMap.get(pId);
+              const projectNameFallback =
+                mappedChannels[0]?.project_name ||
+                (projectObj ? `${projectObj.name}${projectObj.teamName ? ` (${projectObj.teamName})` : ""}` : `Progetto ${pId}`);
+              const normProjName = normalizeTextForMatch(projectObj?.name || mappedChannels[0]?.project_name || "");
+
+              for (const p of posts) {
+                // Scarta qualsiasi Storia 24h (foto o video storia), mantenendo Post Feed e Video/Reel
+                if (!isStandardPostFormat(p)) continue;
+
+                // Ricostruisci i canali destinatari reali senza mai inventare un fallback "meta" per canali esterni
+                const rawAccounts = Array.isArray(p.accounts) ? [...p.accounts] : [];
+                if (Array.isArray(p.channelIds) && p.channelIds.length > 0) {
+                  for (const cid of p.channelIds) {
+                    const chMatch = (projectChannels || []).find(c => String(c.id) === String(cid));
+                    if (chMatch && detectMetaPlatform(chMatch.provider, chMatch.name)) {
+                      const alreadyListed = rawAccounts.some(a =>
+                        (a.channelId && String(a.channelId) === String(cid)) ||
+                        (a.accountName && chMatch.name && a.accountName.toLowerCase() === chMatch.name.toLowerCase())
+                      );
+                      if (!alreadyListed) {
+                        rawAccounts.push({
+                          provider: chMatch.provider || "",
+                          accountName: chMatch.name || "",
+                          channelId: String(chMatch.id),
+                          postType: p.isReel ? "REEL" : "POST",
+                          isStory: false,
+                          isReel: Boolean(p.isReel)
+                        });
                       }
                     }
-                  }
-
-                  const seenPlatformsForPost = new Set();
-
-                  for (let accIdx = 0; accIdx < rawAccounts.length; accIdx++) {
-                    const acc = rawAccounts[accIdx];
-                    if (!isStandardPostFormat(p, acc)) continue;
-
-                    const prov = (acc.provider || "").toLowerCase().trim();
-                    // Verifica immediata della piattaforma dall'account stesso: se prov e specificato e non e Meta (es. twitter, tiktok, linkedin, googlebusiness), scarta subito
-                    const directAccPlatform = detectMetaPlatform(prov, acc.accountName || "");
-                    if (prov && !directAccPlatform) continue;
-
-                    // Ricerca del canale associato nel progetto Pubblie limitata rigorosamente alla stessa piattaforma Meta
-                    const metaProjectChannels = (projectChannels || []).filter(c => {
-                      const chPlat = detectMetaPlatform(c.provider, c.name);
-                      if (!chPlat) return false;
-                      if (directAccPlatform && chPlat !== directAccPlatform) return false;
-                      return true;
-                    });
-
-                    let ch = metaProjectChannels.find(c =>
-                      (acc.channelId && c.id === acc.channelId) ||
-                      (acc.accountName && c.name && c.name.toLowerCase() === acc.accountName.toLowerCase()) ||
-                      (c.accountUsername && acc.accountName && c.accountUsername.toLowerCase() === acc.accountName.toLowerCase())
-                    );
-
-                    if (!ch && metaProjectChannels.length === 1) {
-                      ch = metaProjectChannels[0];
-                    }
-
-                    const platform = directAccPlatform || detectMetaPlatform(ch?.provider || prov, ch?.name || acc.accountName || "");
-                    if (!platform) continue;
-
-                    const isInstagram = platform === "Instagram";
-                    const isFacebook = platform === "Facebook";
-                    const channelProvider = isInstagram ? "instagram" : "facebook";
-
-                    const channelId = ch ? ch.id : (acc.channelId || "");
-                    const channelName = ch?.name || acc.accountName || platform;
-
-                    // Evita duplicati per lo stesso post e la stessa piattaforma Meta
-                    const platformChannelKey = `${platform.toLowerCase()}_${channelId || channelName.toLowerCase()}`;
-                    if (seenPlatformsForPost.has(platformChannelKey) || seenPlatformsForPost.has(platform.toLowerCase())) {
-                      continue;
-                    }
-                    seenPlatformsForPost.add(platformChannelKey);
-                    seenPlatformsForPost.add(platform.toLowerCase());
-
-                    const itemSuffix = isInstagram ? "ig" : "fb";
-                    const itemId = `pub_${p.id}_${itemSuffix}`;
-
-                    // Mappatura Meta per questo specifico canale
-                    let matchingMapping = null;
-                    if (channelId) {
-                      matchingMapping = mappedChannels.find(m => m.channel_id === channelId);
-                    }
-                    if (!matchingMapping && isInstagram) {
-                      matchingMapping = mappedChannels.find(m => m.channel_provider?.toLowerCase().includes("insta"));
-                    }
-                    if (!matchingMapping && isFacebook) {
-                      matchingMapping = mappedChannels.find(m => m.channel_provider?.toLowerCase().includes("face"));
-                    }
-
-                    // Se il canale non ha ancora una mappatura esplicita, risolvi automaticamente dalla regola di Automazione corrispondente
-                    if (!matchingMapping) {
-                      const normChName = normalizeTextForMatch(channelName);
-                      const matchedAuto = automations.find(a => {
-                        if ((a.platform || "").toLowerCase() !== platform.toLowerCase()) return false;
-                        const normAuto = normalizeTextForMatch(`${a.name || ""} ${a.source_name || ""} ${a.campaign_name || ""}`);
-                        return (
-                          (normProjName && normProjName.length >= 2 && normAuto.split(" ").includes(normProjName)) ||
-                          (normChName && normChName.length >= 4 && (normAuto.includes(normChName) || normChName.includes(normalizeTextForMatch(a.source_name || ""))))
-                        );
-                      });
-                      if (matchedAuto) {
-                        matchingMapping = {
-                          project_id: pId,
-                          project_name: projectNameFallback,
-                          channel_id: channelId,
-                          channel_name: channelName,
-                          channel_provider: channelProvider,
-                          ad_account_id: matchedAuto.ad_account_id,
-                          ad_account_name: matchedAuto.ad_account_id,
-                          campaign_id: matchedAuto.campaign_id,
-                          campaign_name: matchedAuto.campaign_name || matchedAuto.campaign_id,
-                          adset_id: matchedAuto.adset_id,
-                          adset_name: matchedAuto.adset_name || matchedAuto.adset_id,
-                          rule_id: matchedAuto.rule_id || "",
-                          rule_name: matchedAuto.rule_name || "",
-                          automation_id: matchedAuto.id,
-                          ad_name_pattern: matchedAuto.ad_name_pattern || "ADV - {platform} - {post}",
-                          ad_status: matchedAuto.ad_status || "ACTIVE",
-                          cta_link: matchedAuto.cta_link || "",
-                          cta_type: matchedAuto.cta_type || "LEARN_MORE",
-                          auto_sponsor_on_publish: true
-                        };
-                      }
-                    }
-
-                    // Decisione manuale salvata (cerca per itemId, id legacy senza suffisso, oppure per id del post originale)
-                    let decision = decisions[itemId] || decisions[`pub_${p.id}`] || decisions[p.id];
-                    let flowStatus = decision?.sponsorship_status;
-                    if (!flowStatus) {
-                      flowStatus = matchingMapping ? (matchingMapping.auto_sponsor_on_publish ? "INCLUDED" : "EXCLUDED") : "INCLUDED";
-                    }
-
-                    const isAlreadyProcessed = processedPosts.find(pp => pp.post_id === p.id || pp.post_id === itemId || pp.post_id === `pub_${p.id}`);
-                    if (isAlreadyProcessed || flowStatus === "SPONSORED") {
-                      flowStatus = "SPONSORED";
-                    }
-
-                    const accStatus = String(acc.status || p.status || "").toUpperCase();
-                    const isFuture = accStatus === "PUBLISHED" ? false : (new Date(postDate).getTime() > now.getTime());
-
-                    localItems.push({
-                      id: itemId,
-                      rawId: p.id,
-                      source: "pubblie",
-                      platform,
-                      postFormat: "POST",
-                      primaryProvider: channelProvider,
-                      providers: [channelProvider],
-                      isMetaCompatible: true,
-                      projectId: pId,
-                      projectName: matchingMapping?.project_name || projectNameFallback,
-                      channelId,
-                      channelIds: channelId ? [channelId] : (p.channelIds || []),
-                      channelName,
-                      accounts: [acc],
-                      text: p.text || "",
-                      images: p.images || [],
-                      videoIds: p.videoIds || [],
-                      link: acc.permalink || p.link || "",
-                      scheduledAt: p.scheduleDateTime,
-                      publishedAt: p.publishedAt,
-                      effectiveDate: postDate,
-                      isFuture,
-                      pubblieStatus: accStatus || p.status,
-                      flowStatus,
-                      adId: isAlreadyProcessed?.ad_id || decision?.ad_id || "",
-                      mapping: matchingMapping || null,
-                      customTarget: decision?.custom_target || null
-                    });
                   }
                 }
-              } catch (pErr) {
-                console.warn(`[Pubblie] Errore caricamento post per progetto ${pId}:`, pErr.message);
+
+                const seenPlatformsForPost = new Set();
+
+                for (let accIdx = 0; accIdx < rawAccounts.length; accIdx++) {
+                  const acc = rawAccounts[accIdx];
+                  if (!isStandardPostFormat(p, acc)) continue;
+
+                  const postDate = acc.scheduleDate || p.scheduleDateTime || p.publishedAt || now.toISOString();
+                  const prov = (acc.provider || "").toLowerCase().trim();
+                  // Verifica immediata della piattaforma dall'account stesso: se prov e specificato e non e Meta, scarta subito
+                  const directAccPlatform = detectMetaPlatform(prov, acc.accountName || "");
+                  if (prov && !directAccPlatform) continue;
+
+                  // Ricerca del canale associato nel progetto Pubblie limitata rigorosamente alla stessa piattaforma Meta
+                  const metaProjectChannels = (projectChannels || []).filter(c => {
+                    const chPlat = detectMetaPlatform(c.provider, c.name);
+                    if (!chPlat) return false;
+                    if (directAccPlatform && chPlat !== directAccPlatform) return false;
+                    return true;
+                  });
+
+                  let ch = metaProjectChannels.find(c =>
+                    (acc.channelId && String(c.id) === String(acc.channelId)) ||
+                    (acc.accountName && c.name && c.name.toLowerCase() === acc.accountName.toLowerCase()) ||
+                    (c.accountUsername && acc.accountName && c.accountUsername.toLowerCase() === acc.accountName.toLowerCase())
+                  );
+
+                  if (!ch && metaProjectChannels.length === 1) {
+                    ch = metaProjectChannels[0];
+                  }
+
+                  const platform = directAccPlatform || detectMetaPlatform(ch?.provider || prov, ch?.name || acc.accountName || "");
+                  if (!platform) continue;
+
+                  const isInstagram = platform === "Instagram";
+                  const isFacebook = platform === "Facebook";
+                  const channelProvider = isInstagram ? "instagram" : "facebook";
+
+                  const channelId = ch ? String(ch.id) : String(acc.channelId || "");
+                  const channelName = ch?.name || acc.accountName || platform;
+
+                  // Evita duplicati per lo stesso post e la stessa piattaforma Meta
+                  const platformChannelKey = `${platform.toLowerCase()}_${channelId || channelName.toLowerCase()}`;
+                  if (seenPlatformsForPost.has(platformChannelKey) || seenPlatformsForPost.has(platform.toLowerCase())) {
+                    continue;
+                  }
+                  seenPlatformsForPost.add(platformChannelKey);
+                  seenPlatformsForPost.add(platform.toLowerCase());
+
+                  const itemSuffix = isInstagram ? "ig" : "fb";
+                  const itemId = `pub_${p.id}_${itemSuffix}`;
+
+                  // Mappatura Meta per questo specifico canale
+                  let matchingMapping = null;
+                  if (channelId) {
+                    matchingMapping = mappedChannels.find(m => String(m.channel_id) === channelId);
+                  }
+                  if (!matchingMapping && isInstagram) {
+                    matchingMapping = mappedChannels.find(m => m.channel_provider?.toLowerCase().includes("insta"));
+                  }
+                  if (!matchingMapping && isFacebook) {
+                    matchingMapping = mappedChannels.find(m => m.channel_provider?.toLowerCase().includes("face"));
+                  }
+
+                  // Se il canale non ha ancora una mappatura esplicita, risolvi automaticamente dalla regola di Automazione corrispondente
+                  if (!matchingMapping) {
+                    const normChName = normalizeTextForMatch(channelName);
+                    const matchedAuto = automations.find(a => {
+                      if ((a.platform || "").toLowerCase() !== platform.toLowerCase()) return false;
+                      const normAuto = normalizeTextForMatch(`${a.name || ""} ${a.source_name || ""} ${a.campaign_name || ""}`);
+                      return (
+                        (normProjName && normProjName.length >= 2 && normAuto.split(" ").includes(normProjName)) ||
+                        (normChName && normChName.length >= 4 && (normAuto.includes(normChName) || normChName.includes(normalizeTextForMatch(a.source_name || ""))))
+                      );
+                    });
+                    if (matchedAuto) {
+                      matchingMapping = {
+                        project_id: pId,
+                        project_name: projectNameFallback,
+                        channel_id: channelId,
+                        channel_name: channelName,
+                        channel_provider: channelProvider,
+                        ad_account_id: matchedAuto.ad_account_id,
+                        ad_account_name: matchedAuto.ad_account_id,
+                        campaign_id: matchedAuto.campaign_id,
+                        campaign_name: matchedAuto.campaign_name || matchedAuto.campaign_id,
+                        adset_id: matchedAuto.adset_id,
+                        adset_name: matchedAuto.adset_name || matchedAuto.adset_id,
+                        rule_id: matchedAuto.rule_id || "",
+                        rule_name: matchedAuto.rule_name || "",
+                        automation_id: matchedAuto.id,
+                        ad_name_pattern: matchedAuto.ad_name_pattern || "ADV - {platform} - {post}",
+                        ad_status: matchedAuto.ad_status || "ACTIVE",
+                        cta_link: matchedAuto.cta_link || "",
+                        cta_type: matchedAuto.cta_type || "LEARN_MORE",
+                        auto_sponsor_on_publish: true
+                      };
+                    }
+                  }
+
+                  // Decisione manuale salvata (cerca per itemId, id legacy senza suffisso, oppure per id del post originale)
+                  let decision = decisions[itemId] || decisions[`pub_${p.id}`] || decisions[p.id];
+                  let flowStatus = decision?.sponsorship_status;
+                  if (!flowStatus) {
+                    flowStatus = matchingMapping ? (matchingMapping.auto_sponsor_on_publish ? "INCLUDED" : "EXCLUDED") : "INCLUDED";
+                  }
+
+                  const isAlreadyProcessed = processedPosts.find(pp => pp.post_id === p.id || pp.post_id === itemId || pp.post_id === `pub_${p.id}`);
+                  if (isAlreadyProcessed || flowStatus === "SPONSORED") {
+                    flowStatus = "SPONSORED";
+                  }
+
+                  const accStatus = String(acc.status || p.status || "").toUpperCase();
+                  const isFuture = accStatus === "PUBLISHED" ? false : (new Date(postDate).getTime() > now.getTime());
+                  const isReelItem = Boolean(acc.isReel || p.isReel);
+
+                  localItems.push({
+                    id: itemId,
+                    rawId: p.id,
+                    source: "pubblie",
+                    platform,
+                    postFormat: isReelItem ? "REEL" : "POST",
+                    isReel: isReelItem,
+                    primaryProvider: channelProvider,
+                    providers: [channelProvider],
+                    isMetaCompatible: true,
+                    projectId: pId,
+                    projectName: matchingMapping?.project_name || projectNameFallback,
+                    channelId,
+                    channelIds: channelId ? [channelId] : (p.channelIds || []),
+                    channelName,
+                    accounts: [acc],
+                    text: p.text || "",
+                    images: p.images || [],
+                    videoIds: p.videoIds || [],
+                    link: acc.permalink || p.link || "",
+                    scheduledAt: acc.scheduleDate || p.scheduleDateTime,
+                    publishedAt: p.publishedAt,
+                    effectiveDate: postDate,
+                    isFuture,
+                    pubblieStatus: accStatus || p.status,
+                    flowStatus,
+                    adId: isAlreadyProcessed?.ad_id || decision?.ad_id || "",
+                    mapping: matchingMapping || null,
+                    customTarget: decision?.custom_target || null
+                  });
+                }
               }
-              return localItems;
-            })
-          );
+            } catch (pErr) {
+              console.warn(`[Pubblie] Errore caricamento post per progetto ${pId}:`, pErr.message);
+            }
+            perProjectItems.push(localItems);
+          }
 
           items = perProjectItems.flat();
+
+          if (detailCacheDirty) {
+            try {
+              const exported = pubblieService.exportDetailCache(280);
+              await db.setSetting("pubblie_detail_cache_v1", JSON.stringify(exported));
+            } catch (cacheErr) {
+              console.warn("[Pubblie] Impossibile salvare cache dettagli post su DB:", cacheErr.message);
+            }
+          }
         } catch (pubErr) {
           console.warn("[Pubblie] Errore fetch post Pubblie:", pubErr.message);
         }
@@ -1392,7 +1480,8 @@ async function handleApi(req, res, url) {
         excludedCount: items.filter(i => i.flowStatus === "EXCLUDED").length,
         sponsoredCount: items.filter(i => i.flowStatus === "SPONSORED").length,
         externalCount: 0,
-        mappingsCount: mappings.length
+        mappingsCount: mappings.length,
+        pendingEnrichmentCount: totalPendingEnrichment
       };
 
       return json(res, 200, {
@@ -1574,9 +1663,9 @@ async function handleApi(req, res, url) {
         } catch {}
       }
 
-      if (/\/(?:reel|reels|stories|shorts)\//i.test(permalink) || (/\/story\//i.test(permalink) && !permalink.includes("story.php"))) {
+      if (/\/(?:stories|shorts|live|events)\//i.test(permalink) || (/\/story\//i.test(permalink) && !permalink.includes("story.php"))) {
         return json(res, 400, {
-          error: "Impossibile sponsorizzare: sono ammessi esclusivamente i contenuti in formato POST standard (non Storie o Reel)."
+          error: "Impossibile sponsorizzare: le Storie 24h (foto o video), Shorts, Live ed Eventi sono esclusi dalla sponsorizzazione."
         }, req);
       }
 

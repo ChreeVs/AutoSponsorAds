@@ -120,9 +120,9 @@ class AutomationEngine {
         });
       }
 
-      // 1. Match by permalink or Instagram shortcode
+      // 1. Match by permalink or Instagram Post/Reel shortcode
       if (post.permalink) {
-        const shortcode = post.permalink.match(/\/p\/([^\/\?]+)/)?.[1];
+        const shortcode = post.permalink.match(/\/(?:p|reel|reels)\/([^\/\?]+)/)?.[1];
         const match = entries.find(d => {
           if (d.post_permalink && d.post_permalink === post.permalink) return true;
           if (shortcode && d.post_permalink && d.post_permalink.includes(shortcode)) return true;
