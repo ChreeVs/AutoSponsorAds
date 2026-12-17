@@ -186,7 +186,8 @@ class AutomationEngine {
             id: p.id,
             message: p.message || p.attachments?.data?.[0]?.title || "",
             permalink: p.permalink_url || "",
-            createdTime: p.created_time
+            createdTime: p.created_time,
+            attachmentType: p.attachments?.data?.[0]?.type || p.attachments?.data?.[0]?.media_type || ""
           }));
       } else {
         const payload = await this.meta.getInstagramMedia(automation.source_id, automation.page_id, 25);
@@ -196,7 +197,8 @@ class AutomationEngine {
             id: p.id,
             message: normalizeContentText(p.caption || ""),
             permalink: p.permalink || "",
-            createdTime: p.timestamp
+            createdTime: p.timestamp,
+            mediaType: p.media_type || ""
           }));
       }
 
@@ -210,7 +212,10 @@ class AutomationEngine {
       const createdAdIdsForRule = [];
       let currentAdsetId = automation.adset_id;
 
-      const processedPostIds = sharedContext?.processedPostIds || (typeof db.getProcessedPostIds === "function" ? await db.getProcessedPostIds() : null);
+      const isManualTrigger = triggerType === "MANUAL" || triggerType === "MANUAL_RUN_ALL";
+      const processedPostIds =
+        sharedContext?.processedPostIds ||
+        (typeof db.getProcessedPostIds === "function" ? await db.getProcessedPostIds({ onlySuccess: isManualTrigger }) : null);
       const timelineDecisions = sharedContext?.timelineDecisions || await db.getTimelineDecisions().catch(() => ({}));
       const pubblieMappings = sharedContext?.pubblieMappings || await db.getPubblieMappings().catch(() => []);
 
@@ -226,7 +231,7 @@ class AutomationEngine {
         // 2. Check if already processed (in-memory Set lookup avoids N+1 DB queries)
         const alreadyDone = processedPostIds
           ? processedPostIds.has(String(post.id))
-          : await db.isPostProcessed(post.id);
+          : await db.isPostProcessed(post.id, { onlySuccess: isManualTrigger });
         if (alreadyDone) {
           report.skippedCount++;
           continue;
@@ -315,22 +320,6 @@ class AutomationEngine {
         });
 
         try {
-          // Prepare Creative
-          const creativeParams = {
-            name: adName,
-            status: "ACTIVE"
-          };
-
-          if (automation.platform === "Facebook") {
-            const fbPostId = String(post.id);
-            creativeParams.object_story_id = fbPostId.includes("_") ? fbPostId : `${automation.source_id}_${fbPostId}`;
-          } else {
-            const pageId = automation.page_id || this.meta.pageForInstagramId(automation.source_id)?.id;
-            creativeParams.object_id = pageId;
-            creativeParams.instagram_user_id = automation.source_id;
-            creativeParams.source_instagram_media_id = post.id;
-          }
-
           let ctaLink = customTarget?.cta_link || automation.cta_link || "";
           let ctaType = customTarget?.cta_type || automation.cta_type || "LEARN_MORE";
           if (!ctaLink && Array.isArray(pubblieMappings)) {
@@ -341,22 +330,52 @@ class AutomationEngine {
             }
           }
 
-          if (ctaLink) {
-            creativeParams.call_to_action = {
-              type: ctaType,
-              value: { link: ctaLink }
-            };
+          let creative;
+          let ad;
+          if (typeof this.meta.createPostCreativeAndAd === "function") {
+            const created = await this.meta.createPostCreativeAndAd({
+              adAccountId: targetAdAccountId,
+              adsetId: targetAdsetId,
+              adName,
+              adStatus: automation.ad_status || "PAUSED",
+              platform: automation.platform,
+              postId: post.id,
+              pageId: automation.platform === "Facebook"
+                ? automation.source_id
+                : (automation.page_id || this.meta.pageForInstagramId?.(automation.source_id)?.id || ""),
+              instagramUserId: automation.platform === "Instagram" ? automation.source_id : "",
+              ctaLink,
+              ctaType,
+              postMessage: post.message || "",
+              postPermalink: post.permalink || "",
+              sourceName: automation.source_name || automation.name || "",
+              mediaType: post.mediaType || "",
+              attachmentType: post.attachmentType || ""
+            });
+            creative = created.creative;
+            ad = created.ad;
+          } else {
+            const creativeParams = { name: adName };
+            if (automation.platform === "Facebook") {
+              const fbPostId = String(post.id);
+              creativeParams.object_story_id = fbPostId.includes("_") ? fbPostId : `${automation.source_id}_${fbPostId}`;
+            } else {
+              const pageId = automation.page_id || this.meta.pageForInstagramId?.(automation.source_id)?.id;
+              if (pageId) creativeParams.object_id = pageId;
+              creativeParams.instagram_user_id = automation.source_id;
+              creativeParams.source_instagram_media_id = post.id;
+            }
+            if (ctaLink) {
+              creativeParams.call_to_action = { type: ctaType, value: { link: ctaLink } };
+            }
+            creative = await this.meta.graphPost(`/${targetAdAccountId}/adcreatives`, creativeParams);
+            ad = await this.meta.graphPost(`/${targetAdAccountId}/ads`, {
+              name: adName,
+              adset_id: targetAdsetId,
+              creative: { creative_id: creative.id },
+              status: automation.ad_status || "PAUSED"
+            });
           }
-
-          const creative = await this.meta.graphPost(`/${targetAdAccountId}/adcreatives`, creativeParams);
-
-          // Create Ad in targetAdsetId
-          const ad = await this.meta.graphPost(`/${targetAdAccountId}/ads`, {
-            name: adName,
-            adset_id: targetAdsetId,
-            creative: { creative_id: creative.id },
-            status: automation.ad_status || "PAUSED"
-          });
 
           if (automation.rule_id && targetAdAccountId === automation.ad_account_id) {
             createdAdIdsForRule.push(ad.id);
@@ -409,7 +428,7 @@ class AutomationEngine {
           });
         } catch (adError) {
           let friendlyError = adError.message || "Errore creazione inserzione";
-          if (friendlyError.includes("1443128") || friendlyError.toLowerCase().includes("link cta") || friendlyError.toLowerCase().includes("cta link")) {
+          if (adError.subcode === 1443128 || friendlyError.includes("1443128") || friendlyError.toLowerCase().includes("link cta") || friendlyError.toLowerCase().includes("cta link")) {
             friendlyError = "Errore Meta (#1443128): La campagna richiede un URL di destinazione obbligatorio (CTA). Modifica il profilo e inserisci il link del sito web.";
           }
           console.error(`[ENGINE] Errore creazione inserzione per post ${post.id}:`, friendlyError);
@@ -523,8 +542,9 @@ class AutomationEngine {
       }
 
       // Preload shared datasets ONCE for the entire cycle to eliminate N+1 PostgreSQL connections
+      const isManualBatch = triggerType === "MANUAL" || triggerType === "MANUAL_RUN_ALL";
       const [processedPostIds, timelineDecisions, pubblieMappings] = await Promise.all([
-        typeof db.getProcessedPostIds === "function" ? db.getProcessedPostIds() : Promise.resolve(null),
+        typeof db.getProcessedPostIds === "function" ? db.getProcessedPostIds({ onlySuccess: isManualBatch }) : Promise.resolve(null),
         db.getTimelineDecisions().catch(() => ({})),
         db.getPubblieMappings().catch(() => [])
       ]);

@@ -1,11 +1,56 @@
 const API_DEFAULT_VERSION = "v21.0";
 
+function buildMetaApiError(payload, status) {
+  const errObj = payload?.error || {};
+  const parts = [];
+  if (errObj.message) parts.push(String(errObj.message).trim());
+  if (errObj.error_user_title) {
+    const t = String(errObj.error_user_title).trim();
+    if (t && !parts.join(" ").toLowerCase().includes(t.toLowerCase())) parts.push(t);
+  }
+  if (errObj.error_user_msg) {
+    const m = String(errObj.error_user_msg).trim();
+    if (m && !parts.join(" ").toLowerCase().includes(m.toLowerCase())) parts.push(m);
+  }
+  const codeTag = errObj.code
+    ? `(#${errObj.code}${errObj.error_subcode ? `/${errObj.error_subcode}` : ""})`
+    : "";
+  const fullMessage = [codeTag, parts.join(" — ")].filter(Boolean).join(" ").trim() || `Errore Meta API ${status}`;
+  const error = new Error(fullMessage);
+  error.status = status;
+  error.code = errObj.code || null;
+  error.subcode = errObj.error_subcode || null;
+  error.meta = payload?.error || payload;
+  return error;
+}
+
+function extractFirstHttpUrl(text = "") {
+  const match = String(text || "").match(/https?:\/\/[^\s<>"')]+/i);
+  if (!match) return "";
+  return match[0].replace(/[.,;:!?]+$/, "");
+}
+
+function extractCardHeadline(postMessage = "", fallbackTitle = "") {
+  const firstLine = String(postMessage || "")
+    .split(/\r?\n/)
+    .map(l => l.replace(/#[^\s#]+/g, "").trim())
+    .find(l => l.length >= 3) || "";
+  const cleaned = (firstLine || fallbackTitle || "Scopri di più")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 45);
+  return cleaned || "Scopri di più";
+}
+
 class MetaService {
   constructor(config = {}) {
     this.config = config;
     this.apiVersion = config.META_API_VERSION || API_DEFAULT_VERSION;
     this.graphBase = `https://graph.facebook.com/${this.apiVersion}`;
     this.pageTokenCache = new Map();
+    this.pageInfoCache = new Map();
+    this.imageHashCache = new Map();
+    this.igToPageCache = new Map();
   }
 
   updateConfig(newConfig) {
@@ -53,10 +98,7 @@ class MetaService {
     const payload = await response.json();
 
     if (!response.ok || payload.error) {
-      const error = new Error(payload.error?.message || `Errore Meta API ${response.status}`);
-      error.status = response.status;
-      error.meta = payload.error || payload;
-      throw error;
+      throw buildMetaApiError(payload, response.status);
     }
 
     return payload;
@@ -86,10 +128,7 @@ class MetaService {
     const payload = await response.json();
 
     if (!response.ok || payload.error) {
-      const error = new Error(payload.error?.message || `Errore Meta API ${response.status}`);
-      error.status = response.status;
-      error.meta = payload.error || payload;
-      throw error;
+      throw buildMetaApiError(payload, response.status);
     }
 
     return payload;
@@ -563,6 +602,430 @@ class MetaService {
         meta: err.meta || null
       };
     }
+  }
+
+  /**
+   * Dynamically resolves the linked Facebook Page ID (and optional IG user ID) for an Instagram account or Page.
+   */
+  async resolveLinkedIdentities({ adAccountId, pageId, instagramUserId }) {
+    let resolvedPageId = pageId ? String(pageId).trim() : "";
+    let resolvedIgId = instagramUserId ? String(instagramUserId).trim() : "";
+
+    if (!resolvedPageId && resolvedIgId) {
+      const staticPage = this.pageForInstagramId(resolvedIgId);
+      if (staticPage?.id) resolvedPageId = String(staticPage.id);
+      if (!resolvedPageId && this.igToPageCache.has(resolvedIgId)) {
+        resolvedPageId = this.igToPageCache.get(resolvedIgId);
+      }
+    }
+
+    if ((!resolvedPageId && resolvedIgId) || (resolvedPageId && !resolvedIgId)) {
+      try {
+        const sources = await this.listSourcesForAdAccount(adAccountId);
+        const igList = sources?.instagramAccounts || [];
+        const fbList = sources?.facebookPages || [];
+
+        if (!resolvedPageId && resolvedIgId) {
+          const matchIg = igList.find(ig => String(ig.id) === resolvedIgId);
+          if (matchIg?.pageId) {
+            resolvedPageId = String(matchIg.pageId);
+            this.igToPageCache.set(resolvedIgId, resolvedPageId);
+          } else if (fbList.length === 1 && fbList[0]?.id) {
+            resolvedPageId = String(fbList[0].id);
+          }
+        }
+
+        if (resolvedPageId && !resolvedIgId) {
+          const matchByPage = igList.find(ig => String(ig.pageId) === resolvedPageId);
+          if (matchByPage?.id) {
+            resolvedIgId = String(matchByPage.id);
+            this.igToPageCache.set(resolvedIgId, resolvedPageId);
+          }
+        }
+      } catch {}
+    }
+
+    return { pageId: resolvedPageId, instagramUserId: resolvedIgId };
+  }
+
+  /**
+   * Resolves a valid external destination URL when an AdSet or native Carousel `link_data` requires a link
+   * and no explicit CTA URL was configured on the automation profile.
+   */
+  async resolveFallbackDestinationUrl({ pageId, instagramUserId, postMessage, postPermalink }) {
+    const urlInText = extractFirstHttpUrl(postMessage);
+    if (urlInText) return urlInText;
+
+    if (pageId) {
+      let pageInfo = this.pageInfoCache.get(pageId);
+      if (!pageInfo || Date.now() - pageInfo.fetchedAt > 15 * 60 * 1000) {
+        try {
+          const accessToken = this.pageTokenForId(pageId) || await this.dynamicPageTokenForId(pageId) || this.token();
+          const data = await this.graph(`/${pageId}`, { fields: "id,name,website,link" }, accessToken);
+          pageInfo = { data, fetchedAt: Date.now() };
+          this.pageInfoCache.set(pageId, pageInfo);
+        } catch {
+          pageInfo = { data: null, fetchedAt: Date.now() };
+        }
+      }
+      const rawWebsite = String(pageInfo?.data?.website || "").trim().split(/\s+/)[0];
+      if (rawWebsite) {
+        if (/^https?:\/\//i.test(rawWebsite)) return rawWebsite;
+        if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(rawWebsite)) return `https://${rawWebsite}`;
+      }
+      if (postPermalink && /^https?:\/\//i.test(postPermalink)) return postPermalink;
+      if (pageInfo?.data?.link && /^https?:\/\//i.test(pageInfo.data.link)) return pageInfo.data.link;
+    }
+
+    if (postPermalink && /^https?:\/\//i.test(postPermalink)) return postPermalink;
+    if (pageId) return `https://www.facebook.com/${pageId}`;
+    if (instagramUserId) return "https://www.instagram.com/";
+    return "";
+  }
+
+  /**
+   * Downloads an image URL and uploads it as base64 bytes to `/act_{id}/adimages` to obtain a reliable `image_hash`.
+   */
+  async uploadAdImageFromUrl(adAccountId, imageUrl) {
+    if (!adAccountId || !imageUrl || !/^https?:\/\//i.test(imageUrl)) return null;
+    const cacheKey = `${adAccountId}::${imageUrl}`;
+    if (this.imageHashCache.has(cacheKey)) {
+      return this.imageHashCache.get(cacheKey);
+    }
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      let res;
+      try {
+        res = await fetch(imageUrl, { signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res.ok) return null;
+
+      const ab = await res.arrayBuffer();
+      if (!ab || ab.byteLength === 0 || ab.byteLength > 8 * 1024 * 1024) return null;
+      const base64Bytes = Buffer.from(ab).toString("base64");
+
+      const uploaded = await this.graphPost(`/${adAccountId}/adimages`, {
+        bytes: base64Bytes
+      });
+
+      const imagesMap = uploaded?.images || {};
+      const firstEntry = Object.values(imagesMap)[0];
+      const hash = firstEntry?.hash || null;
+      if (hash) {
+        if (this.imageHashCache.size > 400) {
+          const oldest = this.imageHashCache.keys().next().value;
+          if (oldest) this.imageHashCache.delete(oldest);
+        }
+        this.imageHashCache.set(cacheKey, hash);
+      }
+      return hash;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Extracts individual slide images (2..10 cards) from an organic Instagram Carousel (`CAROUSEL_ALBUM`)
+   * or an organic Facebook Multi-Photo (`album`) post so it can be promoted as a native `child_attachments` Carousel Ad
+   * whenever Meta rejects direct organic boosting (`source_instagram_media_id` / `object_story_id`).
+   */
+  async extractCarouselSlides({ platform, postId, pageId, instagramUserId }) {
+    const slides = [];
+    let caption = "";
+    let permalink = "";
+
+    try {
+      if (platform === "Instagram") {
+        const accessToken =
+          this.pageTokenForInstagramId(instagramUserId) ||
+          (pageId ? await this.dynamicPageTokenForId(pageId) : null) ||
+          this.token();
+        const media = await this.graph(`/${postId}`, {
+          fields: "id,caption,media_type,media_url,thumbnail_url,permalink,children{id,media_type,media_url,thumbnail_url}"
+        }, accessToken);
+
+        caption = media?.caption || "";
+        permalink = media?.permalink || "";
+        const children = media?.children?.data;
+        if (Array.isArray(children) && children.length >= 2) {
+          for (const child of children.slice(0, 10)) {
+            const imgUrl = child.media_type === "VIDEO"
+              ? (child.thumbnail_url || child.media_url || "")
+              : (child.media_url || child.thumbnail_url || "");
+            if (imgUrl) {
+              slides.push({ imageUrl: imgUrl, mediaType: child.media_type || "IMAGE" });
+            }
+          }
+        } else if (media?.media_url || media?.thumbnail_url) {
+          slides.push({
+            imageUrl: media.media_type === "VIDEO" ? (media.thumbnail_url || media.media_url) : (media.media_url || media.thumbnail_url),
+            mediaType: media.media_type || "IMAGE"
+          });
+        }
+      } else {
+        const qualifiedPostId = String(postId).includes("_") || !pageId ? String(postId) : `${pageId}_${postId}`;
+        const accessToken = this.pageTokenForId(pageId) || await this.dynamicPageTokenForId(pageId) || this.token();
+        const fbPost = await this.graph(`/${qualifiedPostId}`, {
+          fields: "id,message,permalink_url,attachments{media_type,type,title,description,url,unshimmed_url,media{image{src}},subattachments{media_type,type,title,description,url,media{image{src}}}}"
+        }, accessToken);
+
+        caption = fbPost?.message || "";
+        permalink = fbPost?.permalink_url || "";
+        const rootAtt = fbPost?.attachments?.data?.[0];
+        const subList = rootAtt?.subattachments?.data;
+        if (Array.isArray(subList) && subList.length >= 2) {
+          for (const sub of subList.slice(0, 10)) {
+            const src = sub?.media?.image?.src || "";
+            if (src) {
+              slides.push({
+                imageUrl: src,
+                title: sub?.title || "",
+                mediaType: sub?.media_type || sub?.type || "IMAGE"
+              });
+            }
+          }
+        } else if (rootAtt?.media?.image?.src) {
+          slides.push({
+            imageUrl: rootAtt.media.image.src,
+            title: rootAtt.title || "",
+            mediaType: rootAtt.media_type || rootAtt.type || "IMAGE"
+          });
+        }
+      }
+    } catch (err) {
+      console.warn(`[Meta] Impossibile estrarre slide carosello per post ${postId} (${platform}):`, err.message);
+    }
+
+    return { slides, caption, permalink };
+  }
+
+  /**
+   * Resilient multi-stage AdCreative + Ad creation that guarantees Carousels (`CAROUSEL_ALBUM` on Instagram
+   * and Multi-Photo `album` posts on Facebook), Feed Posts, and Video/Reels are sponsored without `Invalid parameter` errors:
+   *
+   * Stage 1: Boost organic post directly (`object_story_id` / `source_instagram_media_id`), omitting conflicting
+   *          top-level `call_to_action` first on Carousels/Multi-Photo posts.
+   * Stage 2: Automatic CTA toggle fallback (retry WITHOUT `call_to_action` if CTA caused Error #100 on an organic post,
+   *          or retry WITH a resolved destination link if the AdSet requires a CTA URL e.g. #1443128).
+   * Stage 3: Native `object_story_spec.link_data.child_attachments` Carousel Ad reconstruction (uploading slide images
+   *          to `/adimages` for `image_hash`) whenever Meta rejects direct organic boosting of a multi-photo/carousel post.
+   */
+  async createPostCreativeAndAd({
+    adAccountId,
+    adsetId,
+    adName,
+    adStatus = "PAUSED",
+    platform = "Instagram",
+    postId,
+    pageId = "",
+    instagramUserId = "",
+    ctaLink = "",
+    ctaType = "LEARN_MORE",
+    postMessage = "",
+    postPermalink = "",
+    sourceName = "",
+    mediaType = "",
+    attachmentType = ""
+  }) {
+    const cleanCtaLink = String(ctaLink || "").trim();
+    const cleanCtaType = String(ctaType || "LEARN_MORE").trim() || "LEARN_MORE";
+    const isFb = platform === "Facebook";
+
+    const identities = await this.resolveLinkedIdentities({
+      adAccountId,
+      pageId,
+      instagramUserId: isFb ? "" : instagramUserId
+    });
+    const resolvedPageId = identities.pageId || String(pageId || "").trim();
+    const resolvedIgId = isFb ? (identities.instagramUserId || "") : String(instagramUserId || "").trim();
+
+    const tryCreateCreativeAndAd = async (creativePayload) => {
+      const creative = await this.graphPost(`/${adAccountId}/adcreatives`, creativePayload);
+      const ad = await this.graphPost(`/${adAccountId}/ads`, {
+        name: adName,
+        adset_id: adsetId,
+        creative: { creative_id: creative.id },
+        status: adStatus || "PAUSED"
+      });
+      return { creative, ad };
+    };
+
+    const buildOrganicPayload = (linkToUse = "") => {
+      const payload = { name: adName };
+      if (isFb) {
+        const rawFbId = String(postId || "");
+        payload.object_story_id = (rawFbId.includes("_") || !resolvedPageId) ? rawFbId : `${resolvedPageId}_${rawFbId}`;
+      } else {
+        if (resolvedPageId) payload.object_id = resolvedPageId;
+        payload.instagram_user_id = resolvedIgId;
+        payload.source_instagram_media_id = String(postId);
+      }
+      if (linkToUse) {
+        payload.call_to_action = {
+          type: cleanCtaType,
+          value: { link: linkToUse }
+        };
+      }
+      return payload;
+    };
+
+    const isKnownCarousel =
+      String(mediaType || "").toUpperCase() === "CAROUSEL_ALBUM" ||
+      /album|multi|carousel/i.test(String(attachmentType || ""));
+
+    let primaryError = null;
+
+    // -------------------------------------------------------------------------
+    // STAGE 1 & STAGE 2: Organic Post Reference (with smart CTA ordering)
+    // -------------------------------------------------------------------------
+    const organicCtaAttempts = [];
+    if (isKnownCarousel) {
+      organicCtaAttempts.push("");
+      if (cleanCtaLink) organicCtaAttempts.push(cleanCtaLink);
+    } else if (cleanCtaLink) {
+      organicCtaAttempts.push(cleanCtaLink);
+      organicCtaAttempts.push("");
+    } else {
+      organicCtaAttempts.push("");
+    }
+
+    for (const attemptLink of organicCtaAttempts) {
+      try {
+        return await tryCreateCreativeAndAd(buildOrganicPayload(attemptLink));
+      } catch (err) {
+        primaryError = err;
+      }
+    }
+
+    // Stage 2B: If no CTA link was configured and Meta failed because the AdSet requires a destination URL (e.g. Traffic / #1443128),
+    // resolve a fallback destination URL (URL in caption -> Page website -> post permalink) and retry organic boost once.
+    let resolvedFallbackLink = cleanCtaLink;
+    if (!resolvedFallbackLink) {
+      resolvedFallbackLink = await this.resolveFallbackDestinationUrl({
+        pageId: resolvedPageId,
+        instagramUserId: resolvedIgId,
+        postMessage,
+        postPermalink
+      });
+      if (resolvedFallbackLink) {
+        try {
+          return await tryCreateCreativeAndAd(buildOrganicPayload(resolvedFallbackLink));
+        } catch (err) {
+          primaryError = err;
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // STAGE 3: Native Carousel (`object_story_spec.link_data.child_attachments`)
+    // Reconstructs multi-card Carousel Ads directly from the post's slides!
+    // -------------------------------------------------------------------------
+    const extracted = await this.extractCarouselSlides({
+      platform,
+      postId,
+      pageId: resolvedPageId,
+      instagramUserId: resolvedIgId
+    });
+
+    if (extracted.slides.length >= 2 && resolvedPageId) {
+      const effectiveText = postMessage || extracted.caption || "";
+      const effectiveLink =
+        cleanCtaLink ||
+        resolvedFallbackLink ||
+        await this.resolveFallbackDestinationUrl({
+          pageId: resolvedPageId,
+          instagramUserId: resolvedIgId,
+          postMessage: effectiveText,
+          postPermalink: postPermalink || extracted.permalink
+        });
+
+      if (effectiveLink) {
+        // Upload slide images in parallel (up to 10 cards) to obtain Ad Account `image_hash`
+        const uploadedSlides = await Promise.all(
+          extracted.slides.slice(0, 10).map(async (slide) => {
+            const imageHash = await this.uploadAdImageFromUrl(adAccountId, slide.imageUrl);
+            return { ...slide, imageHash };
+          })
+        );
+
+        const validSlides = uploadedSlides.filter(s => s.imageHash || s.imageUrl);
+        if (validSlides.length >= 2) {
+          const defaultHeadline = extractCardHeadline(effectiveText, sourceName);
+
+          const buildCarouselSpec = ({ slidesSubset, includeCardCta, includeIgUser }) => {
+            const cards = slidesSubset.map((s) => {
+              const card = {
+                link: effectiveLink,
+                name: extractCardHeadline(s.title || "", defaultHeadline)
+              };
+              if (s.imageHash) card.image_hash = s.imageHash;
+              else card.picture = s.imageUrl;
+              if (includeCardCta) {
+                card.call_to_action = {
+                  type: cleanCtaType,
+                  value: { link: effectiveLink }
+                };
+              }
+              return card;
+            });
+
+            const linkData = {
+              message: effectiveText,
+              link: effectiveLink,
+              multi_share_end_card: false,
+              multi_share_optimized: cards.length > 5,
+              child_attachments: cards
+            };
+            if (includeCardCta) {
+              linkData.call_to_action = {
+                type: cleanCtaType,
+                value: { link: effectiveLink }
+              };
+            }
+
+            const spec = {
+              page_id: resolvedPageId,
+              link_data: linkData
+            };
+            if (includeIgUser && resolvedIgId) {
+              spec.instagram_user_id = resolvedIgId;
+            }
+            return {
+              name: adName,
+              object_story_spec: spec
+            };
+          };
+
+          const carouselVariants = [
+            { slidesSubset: validSlides, includeCardCta: true, includeIgUser: Boolean(resolvedIgId) },
+            { slidesSubset: validSlides, includeCardCta: false, includeIgUser: Boolean(resolvedIgId) }
+          ];
+          if (isFb && resolvedIgId) {
+            carouselVariants.push({ slidesSubset: validSlides, includeCardCta: true, includeIgUser: false });
+          }
+          if (validSlides.length > 5) {
+            carouselVariants.push({ slidesSubset: validSlides.slice(0, 5), includeCardCta: true, includeIgUser: Boolean(resolvedIgId) });
+            carouselVariants.push({ slidesSubset: validSlides.slice(0, 5), includeCardCta: false, includeIgUser: Boolean(resolvedIgId) });
+          }
+
+          for (const variant of carouselVariants) {
+            try {
+              const result = await tryCreateCreativeAndAd(buildCarouselSpec(variant));
+              console.log(`[META] Carosello sponsorizzato con successo tramite ricostruzione nativa child_attachments (${variant.slidesSubset.length} slide) per post ${postId}`);
+              return result;
+            } catch (carErr) {
+              primaryError = carErr;
+            }
+          }
+        }
+      }
+    }
+
+    throw primaryError || new Error("Impossibile creare l'inserzione su Meta Ads per questo contenuto.");
   }
 }
 

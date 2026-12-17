@@ -418,3 +418,163 @@ test("AutomationEngine platform-isolated timeline decisions, customTarget reset,
   await db.deleteTimelineDecision("pub_test999_ig");
   await db.deleteTimelineDecision("post_unlock_test_1");
 });
+
+test("MetaService.createPostCreativeAndAd sponsors Instagram CAROUSEL_ALBUM and reconstructs Facebook multi-photo Carousels via child_attachments when object_story_id fails", async () => {
+  const MetaService = require("./metaService");
+  const meta = new MetaService({ META_ACCESS_TOKEN: "EAATESTTOKEN_VALID_MOCK_1234567890" });
+
+  // Mock image uploader so no external HTTP fetch occurs
+  meta.uploadAdImageFromUrl = async (_accId, url) => `hash_for_${url.split("/").pop()}`;
+  meta.listSourcesForAdAccount = async () => ({
+    facebookPages: [{ id: "page_vassallo", name: "Studio Medico Dentistico Vassallo-Di Florio" }],
+    instagramAccounts: [{ id: "ig_vassallo", name: "centro_odontoiatrico_vassallo", pageId: "page_vassallo" }]
+  });
+
+  // 1. Instagram CAROUSEL_ALBUM where Meta rejects top-level call_to_action on source_instagram_media_id with (#100) Invalid parameter
+  const igCreativeCalls = [];
+  meta.graphPost = async (pathname, params) => {
+    if (pathname.endsWith("/adcreatives")) {
+      igCreativeCalls.push(params);
+      if (params.source_instagram_media_id && params.call_to_action) {
+        const err = new Error("(#100) Invalid parameter");
+        err.code = 100;
+        throw err;
+      }
+      return { id: "cre_ig_carousel_ok" };
+    }
+    if (pathname.endsWith("/ads")) {
+      return { id: "ad_ig_carousel_ok" };
+    }
+    throw new Error(`Unexpected graphPost: ${pathname}`);
+  };
+
+  const igRes = await meta.createPostCreativeAndAd({
+    adAccountId: "act_999",
+    adsetId: "adset_eng_1",
+    adName: "ADV - IG - Denti fissi in 24H",
+    adStatus: "ACTIVE",
+    platform: "Instagram",
+    postId: "180999888777",
+    pageId: "", // should also auto-resolve page_vassallo dynamically!
+    instagramUserId: "ig_vassallo",
+    ctaLink: "https://www.vassallodental.it",
+    ctaType: "LEARN_MORE",
+    postMessage: "Denti fissi in 24H\nL'implantologia dentale permette di recuperare il sorriso.",
+    mediaType: "CAROUSEL_ALBUM"
+  });
+
+  assert.equal(igRes.ad.id, "ad_ig_carousel_ok");
+  assert.equal(igCreativeCalls[0].object_id, "page_vassallo");
+  assert.equal(igCreativeCalls[0].call_to_action, undefined);
+
+  // 2. Facebook Multi-Photo post (`album`) where Meta rejects object_story_id completely with (#100) Invalid parameter,
+  //    triggering automatic Stage 3 native `object_story_spec.link_data.child_attachments` reconstruction!
+  meta.graph = async (pathname) => {
+    if (pathname === "/page_vassallo") {
+      return { id: "page_vassallo", name: "Studio Medico Dentistico Vassallo-Di Florio", website: "www.vassallodental.it" };
+    }
+    if (pathname === "/page_vassallo_555666") {
+      return {
+        id: "page_vassallo_555666",
+        message: "Denti fissi in 24H\nL'implantologia dentale permette di recuperare il sorriso.",
+        attachments: {
+          data: [
+            {
+              type: "album",
+              subattachments: {
+                data: [
+                  { type: "photo", media: { image: { src: "https://cdn.test/slide1.jpg" } } },
+                  { type: "photo", media: { image: { src: "https://cdn.test/slide2.jpg" } } },
+                  { type: "photo", media: { image: { src: "https://cdn.test/slide3.jpg" } } }
+                ]
+              }
+            }
+          ]
+        }
+      };
+    }
+    return {};
+  };
+
+  let capturedCarouselSpec = null;
+  meta.graphPost = async (pathname, params) => {
+    if (pathname.endsWith("/adcreatives")) {
+      if (params.object_story_id) {
+        const err = new Error("(#100) Invalid parameter — Multi-photo post cannot be boosted via object_story_id");
+        err.code = 100;
+        throw err;
+      }
+      if (params.object_story_spec?.link_data?.child_attachments) {
+        capturedCarouselSpec = params.object_story_spec;
+        return { id: "cre_fb_reconstructed_carousel" };
+      }
+    }
+    if (pathname.endsWith("/ads")) {
+      return { id: "ad_fb_reconstructed_carousel" };
+    }
+    throw new Error(`Unexpected FB graphPost: ${pathname}`);
+  };
+
+  const fbRes = await meta.createPostCreativeAndAd({
+    adAccountId: "act_999",
+    adsetId: "adset_traffic_1",
+    adName: "ADV - FB - Denti fissi in 24H",
+    adStatus: "ACTIVE",
+    platform: "Facebook",
+    postId: "page_vassallo_555666",
+    pageId: "page_vassallo",
+    ctaLink: "",
+    postMessage: "Denti fissi in 24H\nL'implantologia dentale permette di recuperare il sorriso.",
+    attachmentType: "album"
+  });
+
+  assert.equal(fbRes.ad.id, "ad_fb_reconstructed_carousel");
+  assert.ok(capturedCarouselSpec, "Expected native child_attachments carousel spec to be built");
+  assert.equal(capturedCarouselSpec.page_id, "page_vassallo");
+  assert.equal(capturedCarouselSpec.link_data.link, "https://www.vassallodental.it");
+  assert.equal(capturedCarouselSpec.link_data.child_attachments.length, 3);
+  assert.equal(capturedCarouselSpec.link_data.child_attachments[0].image_hash, "hash_for_slide1.jpg");
+});
+
+test("DB legacy FAILED 'Invalid parameter' posts automatically unlock for retry and update to SUCCESS in-place", async () => {
+  const db = require("./db");
+  await db.initDb();
+
+  const legacyFailedId = "post_carousel_vassallo_failed_1";
+  await db.deleteProcessedPost(legacyFailedId);
+
+  await db.recordProcessedPost({
+    automation_id: null,
+    platform: "Instagram",
+    source_id: "ig_vassallo",
+    post_id: legacyFailedId,
+    status: "FAILED",
+    error_message: "Invalid parameter"
+  });
+
+  // Legacy 'Invalid parameter' row must NOT block the next check from retrying the carousel
+  assert.equal(await db.isPostProcessed(legacyFailedId), false);
+  const activeSet = await db.getProcessedPostIds();
+  assert.equal(activeSet.has(legacyFailedId), false);
+
+  // Once retried and succeeded, the row updates in-place to SUCCESS and becomes locked against duplicates
+  await db.recordProcessedPost({
+    automation_id: null,
+    platform: "Instagram",
+    source_id: "ig_vassallo",
+    post_id: legacyFailedId,
+    ad_id: "ad_vassallo_recovered_99",
+    creative_id: "cre_vassallo_99",
+    ad_name: "ADV - IG - Denti fissi in 24H",
+    status: "SUCCESS"
+  });
+
+  assert.equal(await db.isPostProcessed(legacyFailedId), true);
+  const recent = await db.getProcessedPosts(20);
+  const updatedRow = recent.find(r => r.post_id === legacyFailedId);
+  assert.equal(updatedRow?.status, "SUCCESS");
+  assert.equal(updatedRow?.ad_id, "ad_vassallo_recovered_99");
+  assert.equal(updatedRow?.error_message, "");
+
+  await db.deleteProcessedPost(legacyFailedId);
+});

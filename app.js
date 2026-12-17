@@ -3045,6 +3045,30 @@ function renderProcessedPostsTable(posts) {
   });
 }
 
+function extractLogErrorSummary(logRow) {
+  if (!logRow || !logRow.details) return "";
+  let details = logRow.details;
+  if (typeof details === "string") {
+    try {
+      details = JSON.parse(details);
+    } catch {
+      return details.slice(0, 140);
+    }
+  }
+  if (!details || typeof details !== "object") return "";
+  if (Array.isArray(details.errors) && details.errors.length > 0) {
+    const first = details.errors[0];
+    const meta = first?.meta || {};
+    const codeTag = meta.code ? `(#${meta.code}${meta.error_subcode ? `/${meta.error_subcode}` : ""})` : "";
+    const detailText = [meta.error_user_title, meta.error_user_msg, first.error].filter(Boolean).join(" — ");
+    return [codeTag, detailText].filter(Boolean).join(" ").trim();
+  }
+  if (details.error) {
+    return String(details.error);
+  }
+  return "";
+}
+
 function renderExecutionLogsTable(logs) {
   const tbody = $("#executionLogsTableBody");
   if (!tbody) return;
@@ -3056,6 +3080,7 @@ function renderExecutionLogsTable(logs) {
 
   tbody.innerHTML = logs.map((l) => {
     const hasErr = Number(l.errors_count) > 0;
+    const errSummary = hasErr ? extractLogErrorSummary(l) : "";
     return `
       <tr>
         <td>${escapeHtml(formatDateTime(l.executed_at))}</td>
@@ -3064,9 +3089,10 @@ function renderExecutionLogsTable(logs) {
         <td>${escapeHtml(l.posts_found ?? 0)}</td>
         <td><strong style="color: var(--neon);">${escapeHtml(l.ads_created ?? 0)}</strong></td>
         <td>
-          <span class="status-pill ${hasErr ? "ERROR" : "SUCCESS"}">
+          <span class="status-pill ${hasErr ? "ERROR" : "SUCCESS"}" ${errSummary ? `title="${escapeHtml(errSummary)}"` : ""}>
             ${hasErr ? `${l.errors_count} ERRORI` : "OK"}
           </span>
+          ${errSummary ? `<div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 4px; max-width: 280px;">${escapeHtml(errSummary.slice(0, 160))}</div>` : ""}
         </td>
       </tr>
     `;

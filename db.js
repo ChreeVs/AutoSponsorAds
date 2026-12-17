@@ -688,28 +688,55 @@ async function updateAutomationCheckResult(id, status, message) {
   }
 }
 
-async function isPostProcessed(postId) {
+async function isPostProcessed(postId, options = {}) {
+  const onlySuccess = Boolean(options?.onlySuccess);
   if (dbType === "postgres") {
-    const res = await pgPool.query("SELECT 1 FROM processed_posts WHERE post_id = $1", [postId]);
+    const query = onlySuccess
+      ? "SELECT 1 FROM processed_posts WHERE post_id = $1 AND status = 'SUCCESS'"
+      : "SELECT 1 FROM processed_posts WHERE post_id = $1 AND NOT (status = 'FAILED' AND error_message = 'Invalid parameter')";
+    const res = await pgPool.query(query, [postId]);
     return res.rows.length > 0;
   }
   if (dbType === "sqlite") {
-    const stmt = sqliteDb.prepare("SELECT 1 FROM processed_posts WHERE post_id = ?");
+    const query = onlySuccess
+      ? "SELECT 1 FROM processed_posts WHERE post_id = ? AND status = 'SUCCESS'"
+      : "SELECT 1 FROM processed_posts WHERE post_id = ? AND NOT (status = 'FAILED' AND error_message = 'Invalid parameter')";
+    const stmt = sqliteDb.prepare(query);
     return Boolean(stmt.get(postId));
   }
-  return jsonState.processed_posts.some(p => p.post_id === postId);
+  return jsonState.processed_posts.some(p => {
+    if (p.post_id !== postId) return false;
+    if (onlySuccess) return p.status === "SUCCESS";
+    if (p.status === "FAILED" && p.error_message === "Invalid parameter") return false;
+    return true;
+  });
 }
 
-async function getProcessedPostIds() {
+async function getProcessedPostIds(options = {}) {
+  const onlySuccess = Boolean(options?.onlySuccess);
   if (dbType === "postgres") {
-    const res = await pgPool.query("SELECT post_id FROM processed_posts");
+    const query = onlySuccess
+      ? "SELECT post_id FROM processed_posts WHERE status = 'SUCCESS'"
+      : "SELECT post_id FROM processed_posts WHERE NOT (status = 'FAILED' AND error_message = 'Invalid parameter')";
+    const res = await pgPool.query(query);
     return new Set(res.rows.map(r => String(r.post_id)));
   }
   if (dbType === "sqlite") {
-    const stmt = sqliteDb.prepare("SELECT post_id FROM processed_posts");
+    const query = onlySuccess
+      ? "SELECT post_id FROM processed_posts WHERE status = 'SUCCESS'"
+      : "SELECT post_id FROM processed_posts WHERE NOT (status = 'FAILED' AND error_message = 'Invalid parameter')";
+    const stmt = sqliteDb.prepare(query);
     return new Set(stmt.all().map(r => String(r.post_id)));
   }
-  return new Set(jsonState.processed_posts.map(p => String(p.post_id)));
+  return new Set(
+    jsonState.processed_posts
+      .filter(p => {
+        if (onlySuccess) return p.status === "SUCCESS";
+        if (p.status === "FAILED" && p.error_message === "Invalid parameter") return false;
+        return true;
+      })
+      .map(p => String(p.post_id))
+  );
 }
 
 async function recordProcessedPost(data) {
@@ -720,7 +747,18 @@ async function recordProcessedPost(data) {
         automation_id, platform, source_id, source_name, ad_account_id, ad_account_name,
         post_id, post_permalink, post_message, ad_id, creative_id, ad_name, rule_applied, status, error_message, created_at
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-      ON CONFLICT (post_id) DO NOTHING
+      ON CONFLICT (post_id) DO UPDATE SET
+        automation_id = COALESCE(EXCLUDED.automation_id, processed_posts.automation_id),
+        ad_account_id = CASE WHEN EXCLUDED.ad_account_id <> '' THEN EXCLUDED.ad_account_id ELSE processed_posts.ad_account_id END,
+        ad_account_name = CASE WHEN EXCLUDED.ad_account_name <> '' THEN EXCLUDED.ad_account_name ELSE processed_posts.ad_account_name END,
+        ad_id = CASE WHEN EXCLUDED.ad_id <> '' THEN EXCLUDED.ad_id ELSE processed_posts.ad_id END,
+        creative_id = CASE WHEN EXCLUDED.creative_id <> '' THEN EXCLUDED.creative_id ELSE processed_posts.creative_id END,
+        ad_name = CASE WHEN EXCLUDED.ad_name <> '' THEN EXCLUDED.ad_name ELSE processed_posts.ad_name END,
+        rule_applied = EXCLUDED.rule_applied,
+        status = EXCLUDED.status,
+        error_message = EXCLUDED.error_message,
+        created_at = EXCLUDED.created_at
+      WHERE processed_posts.status <> 'SUCCESS'
     `, [
       data.automation_id, data.platform, data.source_id, data.source_name || "",
       data.ad_account_id || "", data.ad_account_name || "", data.post_id,
@@ -736,7 +774,18 @@ async function recordProcessedPost(data) {
         automation_id, platform, source_id, source_name, ad_account_id, ad_account_name,
         post_id, post_permalink, post_message, ad_id, creative_id, ad_name, rule_applied, status, error_message, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (post_id) DO NOTHING
+      ON CONFLICT (post_id) DO UPDATE SET
+        automation_id = COALESCE(excluded.automation_id, processed_posts.automation_id),
+        ad_account_id = CASE WHEN excluded.ad_account_id <> '' THEN excluded.ad_account_id ELSE processed_posts.ad_account_id END,
+        ad_account_name = CASE WHEN excluded.ad_account_name <> '' THEN excluded.ad_account_name ELSE processed_posts.ad_account_name END,
+        ad_id = CASE WHEN excluded.ad_id <> '' THEN excluded.ad_id ELSE processed_posts.ad_id END,
+        creative_id = CASE WHEN excluded.creative_id <> '' THEN excluded.creative_id ELSE processed_posts.creative_id END,
+        ad_name = CASE WHEN excluded.ad_name <> '' THEN excluded.ad_name ELSE processed_posts.ad_name END,
+        rule_applied = excluded.rule_applied,
+        status = excluded.status,
+        error_message = excluded.error_message,
+        created_at = excluded.created_at
+      WHERE processed_posts.status <> 'SUCCESS'
     `);
     stmt.run(
       data.automation_id, data.platform, data.source_id, data.source_name || "",
@@ -747,8 +796,12 @@ async function recordProcessedPost(data) {
     );
     return;
   }
-  if (!jsonState.processed_posts.some(p => p.post_id === data.post_id)) {
+  const existingIdx = jsonState.processed_posts.findIndex(p => p.post_id === data.post_id);
+  if (existingIdx === -1) {
     jsonState.processed_posts.push({ ...data, created_at: now });
+    saveJsonStore();
+  } else if (jsonState.processed_posts[existingIdx].status !== "SUCCESS") {
+    jsonState.processed_posts[existingIdx] = { ...jsonState.processed_posts[existingIdx], ...data, created_at: now };
     saveJsonStore();
   }
 }

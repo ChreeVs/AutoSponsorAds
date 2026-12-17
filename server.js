@@ -721,35 +721,23 @@ async function handleApi(req, res, url) {
 
       for (const post of body.ads || []) {
         try {
-          const creativeParams = {
-            name: post.adName,
-            status: "ACTIVE"
-          };
-
-          if (post.platform === "Facebook") {
-            const fbPostId = String(post.sourcePostId || post.id || "");
-            const pageId = post.pageId;
-            creativeParams.object_story_id = (fbPostId.includes("_") || !pageId) ? fbPostId : `${pageId}_${fbPostId}`;
-          } else {
-            const page = metaService.pageForInstagramId(post.instagramAccountId);
-            creativeParams.object_id = page?.id || post.pageId;
-            creativeParams.instagram_user_id = post.instagramAccountId;
-            creativeParams.source_instagram_media_id = post.sourcePostId;
-          }
-
-          if (post.ctaLink) {
-            creativeParams.call_to_action = {
-              type: post.ctaType || "LEARN_MORE",
-              value: { link: post.ctaLink }
-            };
-          }
-
-          const creative = await metaService.graphPost(`/${body.adAccountId}/adcreatives`, creativeParams);
-          const ad = await metaService.graphPost(`/${body.adAccountId}/ads`, {
-            name: post.adName,
-            adset_id: post.adsetId,
-            creative: { creative_id: creative.id },
-            status: body.status || "PAUSED"
+          const isFb = post.platform === "Facebook";
+          const { creative, ad } = await metaService.createPostCreativeAndAd({
+            adAccountId: body.adAccountId,
+            adsetId: post.adsetId,
+            adName: post.adName,
+            adStatus: body.status || "PAUSED",
+            platform: post.platform,
+            postId: isFb ? (post.sourcePostId || post.id || "") : post.sourcePostId,
+            pageId: post.pageId || "",
+            instagramUserId: isFb ? "" : (post.instagramAccountId || ""),
+            ctaLink: post.ctaLink || "",
+            ctaType: post.ctaType || "LEARN_MORE",
+            postMessage: post.message || post.caption || post.adName || "",
+            postPermalink: post.permalink || "",
+            sourceName: post.sourceName || "",
+            mediaType: post.mediaType || post.media_type || "",
+            attachmentType: post.attachmentType || ""
           });
 
           await db.recordProcessedPost({
@@ -1670,6 +1658,8 @@ async function handleApi(req, res, url) {
       }
 
       let lastGraphError = null;
+      let matchedMediaType = "";
+      let matchedAttachmentType = "";
 
       // Cerca nei post pubblicati su Instagram
       if (platform === "Instagram" && candidateIgAccounts.length) {
@@ -1680,6 +1670,9 @@ async function handleApi(req, res, url) {
             const match = findMatchingMetaPost(mediaList, { permalink, postText, effectiveDate });
             if (match) {
               metaPostId = match.id;
+              matchedMediaType = match.media_type || "";
+              if (!permalink && match.permalink) permalink = match.permalink;
+              if (!postText && match.caption) postText = match.caption;
               instagramAccountId = cand.id;
               if (cand.pageId) pageId = cand.pageId;
               break;
@@ -1700,6 +1693,9 @@ async function handleApi(req, res, url) {
             const match = findMatchingMetaPost(postList, { permalink, postText, effectiveDate });
             if (match) {
               metaPostId = match.id;
+              matchedAttachmentType = match.attachments?.data?.[0]?.type || match.attachments?.data?.[0]?.media_type || "";
+              if (!permalink && match.permalink_url) permalink = match.permalink_url;
+              if (!postText && match.message) postText = match.message;
               pageId = candPageId;
               break;
             }
@@ -1734,49 +1730,41 @@ async function handleApi(req, res, url) {
         }, req);
       }
 
-      const ctaLink = body.ctaLink || mapping?.cta_link || "";
-      const ctaType = body.ctaType || mapping?.cta_type || "LEARN_MORE";
+      const ctaLink = body.ctaLink || mapping?.cta_link || auto?.cta_link || "";
+      const ctaType = body.ctaType || mapping?.cta_type || auto?.cta_type || "LEARN_MORE";
 
       const adName = body.adName || `ADV - ${platform} - ${String(metaPostId).slice(-6)}`;
-      const creativeParams = {
-        name: adName,
-        status: "ACTIVE"
-      };
-
-      if (platform === "Facebook") {
-        creativeParams.object_story_id = metaPostId.includes("_") ? metaPostId : `${pageId}_${metaPostId}`;
-      } else {
-        const page = metaService.pageForInstagramId(instagramAccountId);
-        creativeParams.object_id = page?.id || pageId;
-        creativeParams.instagram_user_id = instagramAccountId;
-        creativeParams.source_instagram_media_id = metaPostId;
-      }
-
-      if (ctaLink) {
-        creativeParams.call_to_action = {
-          type: ctaType,
-          value: { link: ctaLink }
-        };
-      }
-
       let creative;
+      let ad;
       try {
-        creative = await metaService.graphPost(`/${body.adAccountId}/adcreatives`, creativeParams);
+        const created = await metaService.createPostCreativeAndAd({
+          adAccountId: body.adAccountId,
+          adsetId: body.adsetId,
+          adName,
+          adStatus: body.adStatus || "PAUSED",
+          platform,
+          postId: metaPostId,
+          pageId: pageId || "",
+          instagramUserId: platform === "Instagram" ? (instagramAccountId || "") : "",
+          ctaLink,
+          ctaType,
+          postMessage: postText,
+          postPermalink: permalink,
+          sourceName: mapping?.channel_name || auto?.source_name || "",
+          mediaType: matchedMediaType,
+          attachmentType: matchedAttachmentType
+        });
+        creative = created.creative;
+        ad = created.ad;
       } catch (cErr) {
         let msg = cErr.message || "";
-        if (msg.includes("1443128") || msg.toLowerCase().includes("link cta") || msg.toLowerCase().includes("cta link")) {
+        if (cErr.subcode === 1443128 || msg.includes("1443128") || msg.toLowerCase().includes("link cta") || msg.toLowerCase().includes("cta link")) {
           return json(res, 400, {
             error: `Errore Meta (#1443128): La campagna selezionata richiede obbligatoriamente un link di destinazione (CTA). Configura l'URL di destinazione nella mappatura del canale su Pubblie o usa un gruppo inserzioni con obiettivo "Interazione con i post".`
           }, req);
         }
         throw cErr;
       }
-      const ad = await metaService.graphPost(`/${body.adAccountId}/ads`, {
-        name: adName,
-        adset_id: body.adsetId,
-        creative: { creative_id: creative.id },
-        status: body.adStatus || "PAUSED"
-      });
 
       if (body.ruleId) {
         try {
