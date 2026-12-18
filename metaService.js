@@ -51,6 +51,8 @@ class MetaService {
     this.pageInfoCache = new Map();
     this.imageHashCache = new Map();
     this.igToPageCache = new Map();
+    this.adsetInfoCache = new Map();
+    this.campaignAdsetsCache = new Map();
   }
 
   updateConfig(newConfig) {
@@ -132,6 +134,209 @@ class MetaService {
     }
 
     return payload;
+  }
+
+  /**
+   * Executes up to 50 Graph API operations inside a SINGLE HTTP `fetch()` subrequest
+   * (`POST https://graph.facebook.com/{version}` with `batch=[...]`), preventing Cloudflare Workers'
+   * 50-subrequest limit when checking 15-30+ active profiles at 18:00.
+   */
+  async graphBatch(batchItems = [], accessToken = this.token()) {
+    if (!Array.isArray(batchItems) || batchItems.length === 0) return [];
+    if (!accessToken) {
+      const error = new Error("META_ACCESS_TOKEN mancante nel file .env o nelle variabili d'ambiente");
+      error.status = 400;
+      throw error;
+    }
+
+    const url = new URL(this.graphBase);
+    const body = new URLSearchParams();
+    body.set("access_token", accessToken);
+    body.set("include_headers", "false");
+    body.set("batch", JSON.stringify(batchItems));
+
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body
+    });
+    const payload = await response.json();
+    if (!response.ok || (payload && !Array.isArray(payload) && payload.error)) {
+      throw buildMetaApiError(payload, response.status);
+    }
+    return Array.isArray(payload) ? payload : [];
+  }
+
+  /**
+   * Preloads page access tokens and recent Facebook/Instagram posts for all due automations
+   * in 1-2 Graph Batch HTTP requests instead of 30-50 individual `fetch()` subrequests.
+   */
+  async preloadForAutomations(automations = []) {
+    const preloadedFeeds = new Map();
+    if (!Array.isArray(automations) || automations.length < 2 || !this.token()) {
+      return preloadedFeeds;
+    }
+
+    const { isStandardPostFormat } = require("./postFilter");
+    const now = Date.now();
+
+    // 1. Batch-fetch missing page access tokens in 1 HTTP subrequest
+    const uncachedPageIds = [];
+    for (const auto of automations) {
+      const pId = auto.platform === "Facebook" ? String(auto.source_id || "") : String(auto.page_id || "");
+      if (!pId || uncachedPageIds.includes(pId)) continue;
+      if (this.pageTokenForId(pId)) continue;
+      const cached = this.pageTokenCache.get(pId);
+      if (cached && now - cached.fetchedAt < 5 * 60 * 1000) continue;
+      uncachedPageIds.push(pId);
+    }
+
+    if (uncachedPageIds.length > 0) {
+      for (let i = 0; i < uncachedPageIds.length; i += 45) {
+        const chunk = uncachedPageIds.slice(i, i + 45);
+        try {
+          const tokBatch = chunk.map(pId => ({
+            method: "GET",
+            relative_url: `${encodeURIComponent(pId)}?fields=access_token`
+          }));
+          const responses = await this.graphBatch(tokBatch);
+          for (let idx = 0; idx < chunk.length; idx++) {
+            const pId = chunk[idx];
+            const item = responses[idx];
+            let tok = null;
+            if (item && item.code === 200 && item.body) {
+              try {
+                tok = JSON.parse(item.body)?.access_token || null;
+              } catch {}
+            }
+            this.pageTokenCache.set(pId, { token: tok, fetchedAt: Date.now() });
+          }
+        } catch (err) {
+          console.warn("[Meta Batch] Fallback su token pagine individuali:", err.message);
+          break;
+        }
+      }
+    }
+
+    // 2. Batch-fetch Facebook posts + reels and Instagram media across all automations
+    const fbFields = "id,message,permalink_url,created_time,attachments{media_type,type,title,description,unshimmed_url}";
+    const fbReelFields = "id,description,permalink_url,created_time";
+    const igFields = "id,caption,media_type,media_product_type,media_url,permalink,timestamp,thumbnail_url";
+
+    const descriptors = [];
+    for (const auto of automations) {
+      if (auto.platform === "Facebook") {
+        const pageId = String(auto.source_id || "").trim();
+        if (!pageId) continue;
+        const pageTok = this.pageTokenForId(pageId) || this.pageTokenCache.get(pageId)?.token || "";
+        const tokQs = pageTok ? `&access_token=${encodeURIComponent(pageTok)}` : "";
+        descriptors.push({
+          autoId: auto.id,
+          kind: "FB_POSTS",
+          pageId,
+          req: {
+            method: "GET",
+            relative_url: `${encodeURIComponent(pageId)}/posts?fields=${encodeURIComponent(fbFields)}&limit=25${tokQs}`
+          }
+        });
+        descriptors.push({
+          autoId: auto.id,
+          kind: "FB_REELS",
+          pageId,
+          req: {
+            method: "GET",
+            relative_url: `${encodeURIComponent(pageId)}/video_reels?fields=${encodeURIComponent(fbReelFields)}&limit=15${tokQs}`
+          }
+        });
+      } else {
+        const igId = String(auto.source_id || "").trim();
+        if (!igId) continue;
+        const pageId = String(auto.page_id || "").trim();
+        const igTok =
+          this.pageTokenForInstagramId(igId) ||
+          (pageId ? this.pageTokenCache.get(pageId)?.token : "") ||
+          "";
+        const tokQs = igTok ? `&access_token=${encodeURIComponent(igTok)}` : "";
+        descriptors.push({
+          autoId: auto.id,
+          kind: "IG_MEDIA",
+          igId,
+          req: {
+            method: "GET",
+            relative_url: `${encodeURIComponent(igId)}/media?fields=${encodeURIComponent(igFields)}&limit=25${tokQs}`
+          }
+        });
+      }
+    }
+
+    const partialByAuto = new Map();
+    for (let i = 0; i < descriptors.length; i += 45) {
+      const slice = descriptors.slice(i, i + 45);
+      try {
+        const responses = await this.graphBatch(slice.map(d => d.req));
+        for (let idx = 0; idx < slice.length; idx++) {
+          const desc = slice[idx];
+          const resItem = responses[idx];
+          if (!resItem || resItem.code !== 200 || !resItem.body) continue;
+          let parsed = null;
+          try {
+            parsed = JSON.parse(resItem.body);
+          } catch {
+            continue;
+          }
+          if (!Array.isArray(parsed?.data)) continue;
+          const entry = partialByAuto.get(desc.autoId) || { pageId: desc.pageId || "" };
+          if (desc.kind === "FB_POSTS") entry.fbPosts = parsed.data;
+          if (desc.kind === "FB_REELS") entry.fbReels = parsed.data;
+          if (desc.kind === "IG_MEDIA") entry.igMedia = parsed.data;
+          partialByAuto.set(desc.autoId, entry);
+        }
+      } catch (err) {
+        console.warn("[Meta Batch] Fallback su lettura feed individuale:", err.message);
+        return preloadedFeeds;
+      }
+    }
+
+    for (const auto of automations) {
+      const entry = partialByAuto.get(auto.id);
+      if (!entry) continue;
+      if (auto.platform === "Instagram" && Array.isArray(entry.igMedia)) {
+        preloadedFeeds.set(auto.id, {
+          data: entry.igMedia.filter(p => isStandardPostFormat(p))
+        });
+      } else if (auto.platform === "Facebook" && Array.isArray(entry.fbPosts)) {
+        const pageId = entry.pageId || String(auto.source_id);
+        const combined = entry.fbPosts.filter(p => isStandardPostFormat(p));
+        const seenSuffixes = new Set(combined.map(p => String(p.id || "").split("_").pop()).filter(Boolean));
+        if (Array.isArray(entry.fbReels)) {
+          for (const r of entry.fbReels) {
+            const rawId = String(r?.id || "").trim();
+            if (!rawId || !r.created_time) continue;
+            const perm = r.permalink_url
+              ? (r.permalink_url.startsWith("http") ? r.permalink_url : `https://www.facebook.com${r.permalink_url}`)
+              : "";
+            const normReel = {
+              id: rawId.includes("_") ? rawId : `${pageId}_${rawId}`,
+              message: r.description || "",
+              permalink_url: perm,
+              created_time: r.created_time
+            };
+            if (!isStandardPostFormat(normReel)) continue;
+            const suffix = String(normReel.id).split("_").pop();
+            const alreadyByUrl = perm && combined.some(p => p.permalink_url && p.permalink_url === perm);
+            if ((suffix && seenSuffixes.has(suffix)) || alreadyByUrl) continue;
+            if (suffix) seenSuffixes.add(suffix);
+            combined.push(normReel);
+          }
+        }
+        if (combined.length > 0) {
+          combined.sort((a, b) => new Date(b.created_time || 0).getTime() - new Date(a.created_time || 0).getTime());
+          preloadedFeeds.set(auto.id, { data: combined.slice(0, 25) });
+        }
+      }
+    }
+
+    return preloadedFeeds;
   }
 
   pageTokenForId(pageId) {
@@ -834,6 +1039,8 @@ class MetaService {
     const cleanCtaLink = String(ctaLink || "").trim();
     const cleanCtaType = String(ctaType || "LEARN_MORE").trim() || "LEARN_MORE";
     const isFb = platform === "Facebook";
+    let targetAdsetId = adsetId;
+    let switchedFromVideoOnlyAdset = false;
 
     const identities = await this.resolveLinkedIdentities({
       adAccountId,
@@ -843,15 +1050,83 @@ class MetaService {
     const resolvedPageId = identities.pageId || String(pageId || "").trim();
     const resolvedIgId = isFb ? (identities.instagramUserId || "") : String(instagramUserId || "").trim();
 
+    const VIDEO_ONLY_GOALS = new Set(["THRUPLAY", "TWO_SECOND_CONTINUOUS_VIDEO_VIEWS", "VIDEO_VIEWS"]);
+
+    const checkVideoOnlyAdsetAndFindSibling = async (err) => {
+      const sub = Number(err?.subcode || err?.meta?.error_subcode || 0);
+      const msgLower = String(err?.message || "").toLowerCase();
+      const looksLikeObjectiveMismatch =
+        sub === 1815503 ||
+        sub === 1815408 ||
+        sub === 1815159 ||
+        msgLower.includes("visualizzazioni del video") ||
+        msgLower.includes("video views") ||
+        msgLower.includes("post senza video");
+
+      if (!looksLikeObjectiveMismatch || !targetAdsetId) {
+        return { isVideoOnly: false, siblingAdset: null, adsetName: "" };
+      }
+
+      let adsetInfo = this.adsetInfoCache.get(targetAdsetId);
+      if (!adsetInfo) {
+        try {
+          adsetInfo = await this.graph(`/${targetAdsetId}`, {
+            fields: "id,name,campaign_id,optimization_goal"
+          });
+          this.adsetInfoCache.set(targetAdsetId, adsetInfo);
+        } catch {
+          adsetInfo = null;
+        }
+      }
+
+      const goal = String(adsetInfo?.optimization_goal || "").toUpperCase();
+      const isVideoOnly =
+        sub === 1815503 ||
+        sub === 1815408 ||
+        VIDEO_ONLY_GOALS.has(goal) ||
+        msgLower.includes("visualizzazioni del video") ||
+        msgLower.includes("video views");
+
+      if (!isVideoOnly) {
+        return { isVideoOnly: false, siblingAdset: null, adsetName: adsetInfo?.name || "" };
+      }
+
+      const campId = adsetInfo?.campaign_id;
+      if (campId && adAccountId) {
+        let campAdsets = this.campaignAdsetsCache.get(campId);
+        if (!campAdsets) {
+          try {
+            const listRes = await this.listAdsets(adAccountId, campId);
+            campAdsets = listRes?.data || [];
+            this.campaignAdsetsCache.set(campId, campAdsets);
+          } catch {
+            campAdsets = [];
+          }
+        }
+        const sibling = campAdsets.find(s => {
+          if (!s || String(s.id) === String(targetAdsetId)) return false;
+          const st = String(s.effective_status || s.status || "").toUpperCase();
+          if (st !== "ACTIVE") return false;
+          const sGoal = String(s.optimization_goal || "").toUpperCase();
+          return sGoal && !VIDEO_ONLY_GOALS.has(sGoal);
+        });
+        if (sibling) {
+          return { isVideoOnly: true, siblingAdset: sibling, adsetName: adsetInfo?.name || targetAdsetId };
+        }
+      }
+
+      return { isVideoOnly: true, siblingAdset: null, adsetName: adsetInfo?.name || targetAdsetId };
+    };
+
     const tryCreateCreativeAndAd = async (creativePayload) => {
       const creative = await this.graphPost(`/${adAccountId}/adcreatives`, creativePayload);
       const ad = await this.graphPost(`/${adAccountId}/ads`, {
         name: adName,
-        adset_id: adsetId,
+        adset_id: targetAdsetId,
         creative: { creative_id: creative.id },
         status: adStatus || "PAUSED"
       });
-      return { creative, ad };
+      return { creative, ad, adsetIdUsed: targetAdsetId };
     };
 
     const buildOrganicPayload = (linkToUse = "") => {
@@ -893,11 +1168,29 @@ class MetaService {
       organicCtaAttempts.push("");
     }
 
-    for (const attemptLink of organicCtaAttempts) {
+    for (let idx = 0; idx < organicCtaAttempts.length; idx++) {
+      const attemptLink = organicCtaAttempts[idx];
       try {
         return await tryCreateCreativeAndAd(buildOrganicPayload(attemptLink));
       } catch (err) {
         primaryError = err;
+        const mismatchCheck = await checkVideoOnlyAdsetAndFindSibling(err);
+        if (mismatchCheck.isVideoOnly) {
+          if (mismatchCheck.siblingAdset && !switchedFromVideoOnlyAdset) {
+            switchedFromVideoOnlyAdset = true;
+            console.log(`[META] AdSet "${mismatchCheck.adsetName}" e impostato su Visualizzazioni del video: reindirizzo foto/carosello al secondo AdSet attivo "${mismatchCheck.siblingAdset.name}" (${mismatchCheck.siblingAdset.id}) della stessa campagna.`);
+            targetAdsetId = mismatchCheck.siblingAdset.id;
+            idx--; // retry the exact same organic payload on the compatible sibling AdSet!
+            continue;
+          }
+          const actionable = new Error(
+            `Obiettivo AdSet incompatibile (#1815503): Il Gruppo di Inserzioni "${mismatchCheck.adsetName}" su Meta e impostato su "Visualizzazioni del video / ThruPlay" (che accetta solo Video/Reel e rifiuta foto e caroselli). Su Meta Ads cambia l'obiettivo di prestazioni dell'AdSet in "Massimizza le interazioni con i post" (compatibile sia con Foto/Caroselli sia con Video/Reel), oppure crea nella stessa campagna un secondo AdSet attivo con obiettivo "Interazioni con i post".`
+          );
+          actionable.code = err.code || 100;
+          actionable.subcode = err.subcode || 1815503;
+          actionable.meta = err.meta || null;
+          throw actionable;
+        }
       }
     }
 

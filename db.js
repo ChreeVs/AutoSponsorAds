@@ -165,14 +165,17 @@ async function initDb(databaseUrl) {
               connectionString: databaseUrl,
               ssl: sslConfig
             });
-        await candidatePool.query("SELECT 1");
         pgPool = candidatePool;
         dbType = "postgres";
-        console.log(`[DB] Connesso con successo a PostgreSQL cloud (SSL: ${sslConfig ? "attivo" : "disattivato"})`);
-        await setupPostgresSchema();
+        await withConnection(async () => {
+          await pgPool.query("SELECT 1");
+          console.log(`[DB] Connesso con successo a PostgreSQL cloud (SSL: ${sslConfig ? "attivo" : "disattivato"})`);
+          await setupPostgresSchema();
+        });
         return;
       } catch (err) {
         pgPool = null;
+        dbType = "none";
         console.warn(`[DB] Tentativo PostgreSQL (SSL: ${sslConfig ? "attivo" : "disattivato"}) non riuscito:`, err.message);
       }
     }

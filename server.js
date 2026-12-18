@@ -2096,7 +2096,7 @@ async function ensureInitialized() {
     initializedDbUrl = currentDbUrl;
     initPromise = (async () => {
       await db.initDb(currentDbUrl);
-      await refreshPersistedTokens();
+      await db.withConnection(() => refreshPersistedTokens());
     })().catch((err) => {
       // Clear cached promise on failure so transient Neon cold starts do not permanently poison the isolate
       initPromise = null;

@@ -178,8 +178,9 @@ class AutomationEngine {
 
     try {
       let rawPosts = [];
+      const preloadedPayload = sharedContext?.preloadedFeeds?.get(automation.id);
       if (automation.platform === "Facebook") {
-        const payload = await this.meta.getFacebookPosts(automation.source_id, 25);
+        const payload = preloadedPayload || await this.meta.getFacebookPosts(automation.source_id, 25);
         rawPosts = (payload.data || [])
           .filter(p => isStandardPostFormat(p))
           .map(p => ({
@@ -190,7 +191,7 @@ class AutomationEngine {
             attachmentType: p.attachments?.data?.[0]?.type || p.attachments?.data?.[0]?.media_type || ""
           }));
       } else {
-        const payload = await this.meta.getInstagramMedia(automation.source_id, automation.page_id, 25);
+        const payload = preloadedPayload || await this.meta.getInstagramMedia(automation.source_id, automation.page_id, 25);
         rawPosts = (payload.data || [])
           .filter(p => isStandardPostFormat(p))
           .map(p => ({
@@ -440,20 +441,23 @@ class AutomationEngine {
           });
 
           // Record as FAILED so we don't retry endlessly if the media isn't eligible
-          await db.recordProcessedPost({
-            automation_id: automation.id,
-            platform: automation.platform,
-            source_id: automation.source_id,
-            source_name: automation.source_name || "",
-            ad_account_id: targetAdAccountId,
-            ad_account_name: customTarget?.ad_account_name || automation.ad_account_name || targetAdAccountId,
-            post_id: post.id,
-            post_permalink: post.permalink,
-            post_message: post.message.slice(0, 200),
-            status: "FAILED",
-            error_message: friendlyError
-          });
-          if (processedPostIds) processedPostIds.add(String(post.id));
+          // (skip recording if the failure was a transient Cloudflare subrequest limit)
+          if (!/too many subrequests/i.test(friendlyError)) {
+            await db.recordProcessedPost({
+              automation_id: automation.id,
+              platform: automation.platform,
+              source_id: automation.source_id,
+              source_name: automation.source_name || "",
+              ad_account_id: targetAdAccountId,
+              ad_account_name: customTarget?.ad_account_name || automation.ad_account_name || targetAdAccountId,
+              post_id: post.id,
+              post_permalink: post.permalink,
+              post_message: post.message.slice(0, 200),
+              status: "FAILED",
+              error_message: friendlyError
+            });
+            if (processedPostIds) processedPostIds.add(String(post.id));
+          }
         }
       }
 
@@ -552,30 +556,55 @@ class AutomationEngine {
       const results = [];
       const now = Date.now();
 
+      // Determine due automations and rotate order so oldest-checked / previously errored profiles (e.g. Cesena Sub) run FIRST
+      const dueAutomations = [];
       for (const automation of activeAutomations) {
         const intervalMs = (automation.check_interval_hours || 12) * 3600 * 1000;
         const lastCheckTime = automation.last_checked_at ? new Date(automation.last_checked_at).getTime() : 0;
         const isDue = forceAll || (now - lastCheckTime >= intervalMs);
-
         if (isDue) {
-          try {
-            const report = await this.runSingleAutomation(automation.id, triggerType, forceAll, {
-              automation,
-              processedPostIds,
-              timelineDecisions,
-              pubblieMappings
-            });
-            results.push(report);
-          } catch (err) {
-            results.push({
-              automationId: automation.id,
-              automationName: automation.name,
-              error: err.message
-            });
-          }
+          dueAutomations.push(automation);
         } else {
           const nextDueInMinutes = Math.round((intervalMs - (now - lastCheckTime)) / 60000);
           console.log(`[ENGINE] Automazione "${automation.name}" non ancora dovuta (prossimo controllo tra ~${nextDueInMinutes} min)`);
+        }
+      }
+
+      dueAutomations.sort((a, b) => {
+        const aErr = a.last_run_status === "ERROR" ? 0 : 1;
+        const bErr = b.last_run_status === "ERROR" ? 0 : 1;
+        if (aErr !== bErr) return aErr - bErr;
+        const aTime = a.last_checked_at ? new Date(a.last_checked_at).getTime() : 0;
+        const bTime = b.last_checked_at ? new Date(b.last_checked_at).getTime() : 0;
+        return aTime - bTime;
+      });
+
+      // Batch-preload page tokens & feeds across all due automations in 1-2 Meta Graph Batch HTTP calls
+      const preloadedFeeds =
+        dueAutomations.length >= 2 && typeof this.meta.preloadForAutomations === "function"
+          ? await this.meta.preloadForAutomations(dueAutomations).catch(() => new Map())
+          : new Map();
+
+      for (const automation of dueAutomations) {
+        try {
+          const report = await this.runSingleAutomation(automation.id, triggerType, forceAll, {
+            automation,
+            processedPostIds,
+            timelineDecisions,
+            pubblieMappings,
+            preloadedFeeds
+          });
+          results.push(report);
+        } catch (err) {
+          results.push({
+            automationId: automation.id,
+            automationName: automation.name,
+            error: err.message
+          });
+          if (/too many subrequests/i.test(err.message || "")) {
+            console.warn("[ENGINE] Raggiunto limite subrequest Cloudflare: i restanti profili verranno processati con priorita al ciclo successivo.");
+            break;
+          }
         }
       }
 

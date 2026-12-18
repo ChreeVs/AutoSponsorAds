@@ -578,3 +578,87 @@ test("DB legacy FAILED 'Invalid parameter' posts automatically unlock for retry 
 
   await db.deleteProcessedPost(legacyFailedId);
 });
+
+test("MetaService.preloadForAutomations batches 10+ profiles into 2 HTTP calls and createPostCreativeAndAd handles #1815503 Video-Views AdSet mismatch", async () => {
+  const MetaService = require("./metaService");
+  const meta = new MetaService({ META_ACCESS_TOKEN: "EAATESTTOKEN_BATCH_MOCK_1234567890" });
+
+  let batchHttpCalls = 0;
+  meta.graphBatch = async (batchItems) => {
+    batchHttpCalls++;
+    return batchItems.map((item) => {
+      if (item.relative_url.includes("fields=access_token")) {
+        return { code: 200, body: JSON.stringify({ id: "p1", access_token: "PAGE_TOK_1" }) };
+      }
+      if (item.relative_url.includes("/media")) {
+        return {
+          code: 200,
+          body: JSON.stringify({
+            data: [{ id: "ig_post_1", caption: "Post Cesena Sub", media_product_type: "FEED", timestamp: "2026-12-18T08:00:00Z" }]
+          })
+        };
+      }
+      return {
+        code: 200,
+        body: JSON.stringify({
+          data: [{ id: "page_1_999", message: "Post FB Cesena Sub", created_time: "2026-12-18T08:00:00Z" }]
+        })
+      };
+    });
+  };
+
+  const tenProfiles = Array.from({ length: 10 }, (_, i) => ({
+    id: `auto_${i}`,
+    platform: i % 2 === 0 ? "Facebook" : "Instagram",
+    source_id: i % 2 === 0 ? `page_${i}` : `ig_${i}`,
+    page_id: `page_${i}`
+  }));
+
+  const preloaded = await meta.preloadForAutomations(tenProfiles);
+  assert.equal(batchHttpCalls, 2, "10 profiles should take only 2 Graph Batch HTTP subrequests");
+  assert.equal(preloaded.size, 10);
+
+  // Test #1815503 Video-Views AdSet automatic routing to sibling POST_ENGAGEMENT AdSet in same campaign
+  meta.listSourcesForAdAccount = async () => ({
+    facebookPages: [{ id: "page_vassallo", name: "Vassallo" }],
+    instagramAccounts: [{ id: "ig_vassallo", pageId: "page_vassallo" }]
+  });
+  meta.graph = async (pathname) => {
+    if (pathname === "/adset_video_views") {
+      return { id: "adset_video_views", name: "AdSet Video ThruPlay", campaign_id: "camp_vassallo_1", optimization_goal: "THRUPLAY" };
+    }
+    return {};
+  };
+  meta.listAdsets = async () => ({
+    data: [
+      { id: "adset_video_views", name: "AdSet Video ThruPlay", status: "ACTIVE", optimization_goal: "THRUPLAY" },
+      { id: "adset_post_engagement", name: "AdSet Foto e Caroselli", status: "ACTIVE", optimization_goal: "POST_ENGAGEMENT" }
+    ]
+  });
+  meta.graphPost = async (pathname, params) => {
+    if (pathname.endsWith("/adcreatives")) return { id: "cre_photo_1" };
+    if (pathname.endsWith("/ads")) {
+      if (params.adset_id === "adset_video_views") {
+        const err = new Error("(#100/1815503) Invalid parameter — Il post senza video non e valido per Visualizzazioni del video");
+        err.code = 100;
+        err.subcode = 1815503;
+        throw err;
+      }
+      return { id: "ad_routed_to_engagement", adset_id: params.adset_id };
+    }
+    throw new Error("Unexpected call");
+  };
+
+  const routed = await meta.createPostCreativeAndAd({
+    adAccountId: "act_1",
+    adsetId: "adset_video_views",
+    adName: "ADV - IG - Denti fissi in 24H",
+    platform: "Instagram",
+    postId: "180111222",
+    pageId: "page_vassallo",
+    instagramUserId: "ig_vassallo",
+    mediaType: "CAROUSEL_ALBUM"
+  });
+  assert.equal(routed.ad.id, "ad_routed_to_engagement");
+  assert.equal(routed.adsetIdUsed, "adset_post_engagement");
+});
