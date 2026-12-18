@@ -1,5 +1,5 @@
 const db = require("./db");
-const { isStandardPostFormat } = require("./postFilter");
+const { isStandardPostFormat, classifyPostFormat, extractCanonicalPostKeys } = require("./postFilter");
 const { getRomeDateParts, getNextDaily1800RomeMs } = require("./cronSchedule");
 
 function normalizeContentText(str) {
@@ -46,7 +46,7 @@ class AutomationEngine {
     this.isRunning = false;
   }
 
-  formatAdName(pattern, { platform, postText, postId, postDate }) {
+  formatAdName(pattern, { platform, postText, postId, postDate, contentFormat }) {
     const dateStr = postDate ? new Date(postDate).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
     const cleanText = (postText || "Post")
       .replace(/[\r\n]+/g, " ")
@@ -54,13 +54,114 @@ class AutomationEngine {
       .trim()
       .slice(0, 35);
 
+    const typeLabel = contentFormat === "VIDEO_REEL" ? "REEL" : "POST";
     const safePattern = pattern || "ADV - {platform} - {post}";
     return safePattern
       .replace(/\{platform\}/gi, platform === "Facebook" ? "FB" : "IG")
+      .replace(/\{type\}/gi, typeLabel)
       .replace(/\{post\}/gi, cleanText || "Post")
       .replace(/\{date\}/gi, dateStr)
       .replace(/\{id\}/gi, String(postId).slice(-6))
       .trim();
+  }
+
+  /**
+   * Resolves destination Campaign, AdSet, and CTA for a post according to `content_routing_mode`:
+   * - SINGLE: all posts go to `campaign_id` / `adset_id`
+   * - SPLIT_BY_FORMAT: PHOTO_CAROUSEL -> `campaign_id` / `adset_id`; VIDEO_REEL -> `reel_campaign_id` / `reel_adset_id`
+   * - ONLY_PHOTO_CAROUSEL: skips VIDEO_REEL
+   * - ONLY_VIDEO_REEL: skips PHOTO_CAROUSEL
+   */
+  resolveTargetRouteForPost(automation, post, customTarget = null, stateAdsets = null) {
+    const contentFormat = classifyPostFormat(post);
+    const mode = automation.content_routing_mode || "SINGLE";
+
+    if (customTarget?.adset_id) {
+      return {
+        allowed: true,
+        contentFormat,
+        isReelRoute: false,
+        adAccountId: customTarget.ad_account_id || automation.ad_account_id,
+        campaignId: customTarget.campaign_id || automation.campaign_id,
+        campaignName: customTarget.campaign_name || automation.campaign_name || "",
+        adsetId: customTarget.adset_id,
+        adsetName: customTarget.adset_name || customTarget.adset_id,
+        ctaLink: customTarget.cta_link || automation.cta_link || "",
+        ctaType: customTarget.cta_type || automation.cta_type || "LEARN_MORE"
+      };
+    }
+
+    if (mode === "ONLY_PHOTO_CAROUSEL" && contentFormat === "VIDEO_REEL") {
+      return {
+        allowed: false,
+        contentFormat,
+        skipReason: "Saltato: automazione configurata solo per Foto e Caroselli"
+      };
+    }
+
+    if (mode === "ONLY_VIDEO_REEL" && contentFormat === "PHOTO_CAROUSEL") {
+      return {
+        allowed: false,
+        contentFormat,
+        skipReason: "Saltato: automazione configurata solo per Video e Reel"
+      };
+    }
+
+    if (mode === "SPLIT_BY_FORMAT" && contentFormat === "VIDEO_REEL" && (stateAdsets?.reelAdsetId || automation.reel_adset_id)) {
+      return {
+        allowed: true,
+        contentFormat,
+        isReelRoute: true,
+        adAccountId: automation.ad_account_id,
+        campaignId: automation.reel_campaign_id || automation.campaign_id,
+        campaignName: automation.reel_campaign_name || automation.campaign_name || "",
+        adsetId: stateAdsets?.reelAdsetId || automation.reel_adset_id,
+        adsetName: automation.reel_adset_name || automation.reel_adset_id,
+        ctaLink: automation.reel_cta_link || automation.cta_link || "",
+        ctaType: automation.reel_cta_type || automation.cta_type || "LEARN_MORE"
+      };
+    }
+
+    return {
+      allowed: true,
+      contentFormat,
+      isReelRoute: false,
+      adAccountId: automation.ad_account_id,
+      campaignId: automation.campaign_id,
+      campaignName: automation.campaign_name || "",
+      adsetId: stateAdsets?.photoAdsetId || automation.adset_id,
+      adsetName: automation.adset_name || automation.adset_id,
+      ctaLink: automation.cta_link || "",
+      ctaType: automation.cta_type || "LEARN_MORE"
+    };
+  }
+
+  /**
+   * Checks live Ads inside the target Meta AdSet to ensure an Ad for this exact post does NOT already exist.
+   */
+  findDuplicateAdInAdset(existingAds = [], post = {}, adName = "") {
+    if (!Array.isArray(existingAds) || !existingAds.length) return null;
+    const rawPostId = String(post.id || "").trim();
+    const fbSuffix = rawPostId.includes("_") ? rawPostId.split("_").pop() : rawPostId;
+
+    for (const ad of existingAds) {
+      if (!ad || ad.status === "ARCHIVED") continue;
+      const cre = ad.creative || {};
+      if (cre.source_instagram_media_id && String(cre.source_instagram_media_id) === rawPostId) {
+        return ad;
+      }
+      for (const storyField of [cre.object_story_id, cre.effective_object_story_id]) {
+        if (!storyField) continue;
+        const sf = String(storyField);
+        if (sf === rawPostId || (fbSuffix && fbSuffix.length >= 8 && sf.endsWith(`_${fbSuffix}`))) {
+          return ad;
+        }
+      }
+      if (adName && ad.name && String(ad.name).trim() === String(adName).trim()) {
+        return ad;
+      }
+    }
+    return null;
   }
 
   matchesKeywords(text, filterKeywords) {
@@ -155,7 +256,9 @@ class AutomationEngine {
   }
 
   async runSingleAutomation(automationId, triggerType = "MANUAL", force = false, sharedContext = null) {
-    const automation = sharedContext?.automation || await db.getAutomation(automationId);
+    const automation = (automationId && typeof automationId === "object")
+      ? automationId
+      : (sharedContext?.automation || await db.getAutomation(automationId));
     if (!automation) throw new Error("Automazione non trovata");
     if (!automation.enabled && !force) {
       return { skipped: true, reason: "Automazione disattivata" };
@@ -181,25 +284,31 @@ class AutomationEngine {
       const preloadedPayload = sharedContext?.preloadedFeeds?.get(automation.id);
       if (automation.platform === "Facebook") {
         const payload = preloadedPayload || await this.meta.getFacebookPosts(automation.source_id, 25);
-        rawPosts = (payload.data || [])
+        const list = Array.isArray(payload) ? payload : (payload?.data || []);
+        rawPosts = list
           .filter(p => isStandardPostFormat(p))
           .map(p => ({
             id: p.id,
             message: p.message || p.attachments?.data?.[0]?.title || "",
-            permalink: p.permalink_url || "",
-            createdTime: p.created_time,
-            attachmentType: p.attachments?.data?.[0]?.type || p.attachments?.data?.[0]?.media_type || ""
+            permalink: p.permalink_url || p.permalink || "",
+            createdTime: p.created_time || p.createdTime,
+            isReel: Boolean(p.isReel),
+            attachments: p.attachments,
+            attachmentType: p.attachmentType || p.attachments?.data?.[0]?.type || p.attachments?.data?.[0]?.media_type || ""
           }));
       } else {
         const payload = preloadedPayload || await this.meta.getInstagramMedia(automation.source_id, automation.page_id, 25);
-        rawPosts = (payload.data || [])
+        const list = Array.isArray(payload) ? payload : (payload?.data || []);
+        rawPosts = list
           .filter(p => isStandardPostFormat(p))
           .map(p => ({
             id: p.id,
-            message: normalizeContentText(p.caption || ""),
+            message: normalizeContentText(p.caption ?? p.message ?? ""),
             permalink: p.permalink || "",
-            createdTime: p.timestamp,
-            mediaType: p.media_type || ""
+            createdTime: p.timestamp || p.createdTime,
+            isReel: Boolean(p.isReel),
+            mediaType: p.media_type || p.mediaType || "",
+            mediaProductType: p.media_product_type || p.mediaProductType || ""
           }));
       }
 
@@ -211,7 +320,10 @@ class AutomationEngine {
       const startTimeMs = rawStartTime ? new Date(rawStartTime).getTime() : Date.now();
 
       const createdAdIdsForRule = [];
-      let currentAdsetId = automation.adset_id;
+      const stateAdsets = {
+        photoAdsetId: automation.adset_id,
+        reelAdsetId: automation.reel_adset_id || ""
+      };
 
       const isManualTrigger = triggerType === "MANUAL" || triggerType === "MANUAL_RUN_ALL";
       const processedPostIds =
@@ -229,9 +341,10 @@ class AutomationEngine {
           continue;
         }
 
-        // 2. Check if already processed (in-memory Set lookup avoids N+1 DB queries)
+        // 2. Check if already processed by raw ID OR any canonical post key (shortcode, numeric suffix, clean permalink)
+        const postKeys = extractCanonicalPostKeys(post);
         const alreadyDone = processedPostIds
-          ? processedPostIds.has(String(post.id))
+          ? (processedPostIds.has(String(post.id)) || postKeys.some(k => processedPostIds.has(k)))
           : await db.isPostProcessed(post.id, { onlySuccess: isManualTrigger });
         if (alreadyDone) {
           report.skippedCount++;
@@ -243,6 +356,15 @@ class AutomationEngine {
 
         if (timelineDecision && timelineDecision.sponsorship_status === "EXCLUDED") {
           console.log(`[ENGINE] Post ${post.id} escluso dalla sponsorizzazione per decisione nella Linea Temporale (Flow).`);
+          report.skippedCount++;
+          continue;
+        }
+
+        // 2c. Content Format Routing Check (PHOTO_CAROUSEL vs VIDEO_REEL)
+        const customTarget = timelineDecision?.custom_target;
+        const route = this.resolveTargetRouteForPost(automation, post, customTarget, stateAdsets);
+        if (!route.allowed) {
+          console.log(`[ENGINE] Post ${post.id} (${route.contentFormat}) ${route.skipReason}`);
           report.skippedCount++;
           continue;
         }
@@ -261,68 +383,106 @@ class AutomationEngine {
           continue;
         }
 
-        const customTarget = timelineDecision?.custom_target;
-        const targetAdAccountId = customTarget?.ad_account_id || automation.ad_account_id;
-        let targetAdsetId = customTarget?.adset_id || currentAdsetId;
+        const targetAdAccountId = route.adAccountId;
+        let targetAdsetId = route.adsetId;
 
-        // 4. AdSet 50-Ads Capacity Check & Auto-Management
-        try {
-          const existingAds = await this.meta.getAdsetAds(targetAdsetId);
-          const activeOrPausedAds = existingAds.filter(a => a.status !== "ARCHIVED");
-
-          if (activeOrPausedAds.length >= 49) {
-            const strategy = automation.adset_full_strategy || "ROTATE_OLDEST";
-            console.log(`[ENGINE] Gruppo inserzioni ${targetAdsetId} ha ${activeOrPausedAds.length}/50 inserzioni. Applico strategia: ${strategy}`);
-
-            if (strategy === "ROTATE_OLDEST") {
-              const sorted = [...activeOrPausedAds].sort((a, b) => new Date(a.created_time || 0) - new Date(b.created_time || 0));
-              const oldest = sorted[0];
-              if (oldest) {
-                await this.meta.archiveAd(oldest.id);
-                console.log(`[ENGINE] Archiviata inserzione più vecchia: ${oldest.name} (${oldest.id}) per liberare slot.`);
-              }
-            } else if ((strategy === "CREATE_NEW_ADSET" || strategy === "CLONE_EXISTING_ADSET") && !customTarget?.adset_id) {
-              const sourceAdsetId = automation.adset_clone_source_id || currentAdsetId;
-              let customName = null;
-              if (automation.adset_clone_name_pattern && automation.adset_clone_name_pattern.trim()) {
-                const dateFormatted = new Date().toLocaleDateString("it-IT");
-                customName = automation.adset_clone_name_pattern
-                  .replace(/\{date\}/gi, dateFormatted)
-                  .replace(/\{adset\}/gi, automation.adset_name || "AdSet")
-                  .trim();
-              }
-
-              const newAdset = await this.meta.cloneAdset(automation.ad_account_id, sourceAdsetId, customName);
-              currentAdsetId = newAdset.id;
-              targetAdsetId = newAdset.id;
-              automation.adset_id = newAdset.id;
-              automation.adset_name = newAdset.name || automation.adset_name;
-              await db.saveAutomation(automation);
-              console.log(`[ENGINE] Creato nuovo AdSet ${newAdset.id} ("${newAdset.name}") [STATO: ATTIVO] duplicando da ${sourceAdsetId} per proseguire l'automazione.`);
-            } else if (strategy === "STOP_AND_ALERT") {
-              report.errorsCount++;
-              report.errors.push({
-                postId: post.id,
-                error: `Gruppo inserzioni ${targetAdsetId} pieno (50/50 inserzioni raggiunte). Automazione in attesa.`
-              });
-              continue;
-            }
-          }
-        } catch (capErr) {
-          console.warn("[ENGINE] Errore verifica capacità AdSet:", capErr.message);
-        }
-
-        // 5. Eligible for sponsoring!
         const adName = this.formatAdName(automation.ad_name_pattern, {
           platform: automation.platform,
           postText: post.message,
           postId: post.id,
-          postDate: post.createdTime
+          postDate: post.createdTime,
+          contentFormat: route.contentFormat
         });
 
+        // 4. Live Meta AdSet Anti-Duplicate Check & 50-Ads Capacity Auto-Management
+        let liveDuplicateAd = null;
         try {
-          let ctaLink = customTarget?.cta_link || automation.cta_link || "";
-          let ctaType = customTarget?.cta_type || automation.cta_type || "LEARN_MORE";
+          const existingAds = await this.meta.getAdsetAds(targetAdsetId);
+          liveDuplicateAd = this.findDuplicateAdInAdset(existingAds, post, adName);
+
+          if (!liveDuplicateAd) {
+            const activeOrPausedAds = existingAds.filter(a => a.status !== "ARCHIVED");
+            if (activeOrPausedAds.length >= 49) {
+              const strategy = automation.adset_full_strategy || "ROTATE_OLDEST";
+              console.log(`[ENGINE] Gruppo inserzioni ${targetAdsetId} ha ${activeOrPausedAds.length}/50 inserzioni. Applico strategia: ${strategy}`);
+
+              if (strategy === "ROTATE_OLDEST") {
+                const sorted = [...activeOrPausedAds].sort((a, b) => new Date(a.created_time || 0) - new Date(b.created_time || 0));
+                const oldest = sorted[0];
+                if (oldest) {
+                  await this.meta.archiveAd(oldest.id);
+                  console.log(`[ENGINE] Archiviata inserzione più vecchia: ${oldest.name} (${oldest.id}) per liberare slot.`);
+                }
+              } else if ((strategy === "CREATE_NEW_ADSET" || strategy === "CLONE_EXISTING_ADSET") && !customTarget?.adset_id) {
+                const sourceAdsetId = route.isReelRoute
+                  ? targetAdsetId
+                  : (automation.adset_clone_source_id || targetAdsetId);
+                let customName = null;
+                if (automation.adset_clone_name_pattern && automation.adset_clone_name_pattern.trim()) {
+                  const dateFormatted = new Date().toLocaleDateString("it-IT");
+                  customName = automation.adset_clone_name_pattern
+                    .replace(/\{date\}/gi, dateFormatted)
+                    .replace(/\{adset\}/gi, route.adsetName || "AdSet")
+                    .trim();
+                }
+
+                const newAdset = await this.meta.cloneAdset(automation.ad_account_id, sourceAdsetId, customName);
+                targetAdsetId = newAdset.id;
+                if (route.isReelRoute) {
+                  stateAdsets.reelAdsetId = newAdset.id;
+                  automation.reel_adset_id = newAdset.id;
+                  automation.reel_adset_name = newAdset.name || automation.reel_adset_name;
+                } else {
+                  stateAdsets.photoAdsetId = newAdset.id;
+                  automation.adset_id = newAdset.id;
+                  automation.adset_name = newAdset.name || automation.adset_name;
+                }
+                await db.saveAutomation(automation);
+                console.log(`[ENGINE] Creato nuovo AdSet ${newAdset.id} ("${newAdset.name}") [STATO: ATTIVO] duplicando da ${sourceAdsetId} per proseguire l'automazione.`);
+              } else if (strategy === "STOP_AND_ALERT") {
+                report.errorsCount++;
+                report.errors.push({
+                  postId: post.id,
+                  error: `Gruppo inserzioni ${targetAdsetId} pieno (50/50 inserzioni raggiunte). Automazione in attesa.`
+                });
+                continue;
+              }
+            }
+          }
+        } catch (capErr) {
+          console.warn("[ENGINE] Errore verifica capacità/duplicati AdSet:", capErr.message);
+        }
+
+        if (liveDuplicateAd) {
+          console.log(`[ENGINE] Anti-duplicato Meta attivo: il post ${post.id} ha già l'inserzione ${liveDuplicateAd.id} nell'AdSet ${targetAdsetId}. Registro e salto duplicazione.`);
+          await db.recordProcessedPost({
+            automation_id: automation.id,
+            platform: automation.platform,
+            source_id: automation.source_id,
+            source_name: automation.source_name || "",
+            ad_account_id: targetAdAccountId,
+            ad_account_name: customTarget?.ad_account_name || automation.ad_account_name || targetAdAccountId,
+            post_id: post.id,
+            post_permalink: post.permalink,
+            post_message: post.message.slice(0, 200),
+            ad_id: liveDuplicateAd.id,
+            creative_id: liveDuplicateAd.creative?.id || "",
+            ad_name: liveDuplicateAd.name || adName,
+            rule_applied: false,
+            status: "SUCCESS"
+          });
+          if (processedPostIds) {
+            processedPostIds.add(String(post.id));
+            postKeys.forEach(k => processedPostIds.add(k));
+          }
+          report.skippedCount++;
+          continue;
+        }
+
+        // 5. Eligible for sponsoring!
+        try {
+          let ctaLink = route.ctaLink || "";
+          let ctaType = route.ctaType || "LEARN_MORE";
           if (!ctaLink && Array.isArray(pubblieMappings)) {
             const m = pubblieMappings.find(map => map.channel_id === automation.source_id || map.automation_id === automation.id);
             if (m?.cta_link) {
@@ -398,7 +558,10 @@ class AutomationEngine {
             rule_applied: false,
             status: "SUCCESS"
           });
-          if (processedPostIds) processedPostIds.add(String(post.id));
+          if (processedPostIds) {
+            processedPostIds.add(String(post.id));
+            postKeys.forEach(k => processedPostIds.add(k));
+          }
 
           // Sync timeline decision state
           try {
@@ -456,7 +619,10 @@ class AutomationEngine {
               status: "FAILED",
               error_message: friendlyError
             });
-            if (processedPostIds) processedPostIds.add(String(post.id));
+            if (processedPostIds) {
+            processedPostIds.add(String(post.id));
+            postKeys.forEach(k => processedPostIds.add(k));
+          }
           }
         }
       }
@@ -511,6 +677,156 @@ class AutomationEngine {
       });
       throw globalError;
     }
+  }
+
+  /**
+   * Dry-Run Simulation: inspects recent posts for an automation (saved or draft) WITHOUT creating any Ads,
+   * returning exact format classification (`PHOTO_CAROUSEL` vs `VIDEO_REEL`), anti-duplicate status, and target AdSet.
+   */
+  async previewSingleAutomation(automationInput) {
+    const automation = typeof automationInput === "string"
+      ? await db.getAutomation(automationInput)
+      : automationInput;
+    if (!automation) throw new Error("Automazione non trovata");
+
+    let rawPosts = [];
+    if (automation.platform === "Facebook") {
+      const payload = await this.meta.getFacebookPosts(automation.source_id, 15);
+      const list = Array.isArray(payload) ? payload : (payload?.data || []);
+      rawPosts = list
+        .filter(p => isStandardPostFormat(p))
+        .map(p => ({
+          id: p.id,
+          message: p.message || p.attachments?.data?.[0]?.title || "",
+          permalink: p.permalink_url || p.permalink || "",
+          createdTime: p.created_time || p.createdTime,
+          isReel: Boolean(p.isReel),
+          attachments: p.attachments,
+          attachmentType: p.attachmentType || p.attachments?.data?.[0]?.type || p.attachments?.data?.[0]?.media_type || ""
+        }));
+    } else {
+      const payload = await this.meta.getInstagramMedia(automation.source_id, automation.page_id, 15);
+      const list = Array.isArray(payload) ? payload : (payload?.data || []);
+      rawPosts = list
+        .filter(p => isStandardPostFormat(p))
+        .map(p => ({
+          id: p.id,
+          message: normalizeContentText(p.caption ?? p.message ?? ""),
+          permalink: p.permalink || "",
+          createdTime: p.timestamp || p.createdTime,
+          isReel: Boolean(p.isReel),
+          mediaType: p.media_type || p.mediaType || "",
+          mediaProductType: p.media_product_type || p.mediaProductType || ""
+        }));
+    }
+
+    const rawStartTime = automation.start_time || automation.created_at;
+    const startTimeMs = rawStartTime ? new Date(rawStartTime).getTime() : Date.now();
+    const [processedPostIds, timelineDecisions] = await Promise.all([
+      typeof db.getProcessedPostIds === "function" ? db.getProcessedPostIds({ onlySuccess: true }) : Promise.resolve(new Set()),
+      db.getTimelineDecisions().catch(() => ({}))
+    ]);
+
+    const adsetAdsCache = new Map();
+    const getCachedAdsForAdset = async (adsetId) => {
+      if (!adsetId || typeof this.meta?.getAdsetAds !== "function") return [];
+      if (adsetAdsCache.has(adsetId)) return adsetAdsCache.get(adsetId);
+      try {
+        const ads = await this.meta.getAdsetAds(adsetId);
+        const list = Array.isArray(ads) ? ads : [];
+        adsetAdsCache.set(adsetId, list);
+        return list;
+      } catch {
+        adsetAdsCache.set(adsetId, []);
+        return [];
+      }
+    };
+
+    const items = [];
+    for (const post of rawPosts) {
+      const postTime = post.createdTime ? new Date(post.createdTime).getTime() : 0;
+      const postKeys = extractCanonicalPostKeys(post);
+      const isAlreadyInDb = processedPostIds.has(String(post.id)) || postKeys.some(k => processedPostIds.has(k));
+      const timelineDecision = await this.findMatchingTimelineDecision(post, timelineDecisions, automation.platform);
+      const route = this.resolveTargetRouteForPost(automation, post, timelineDecision?.custom_target || null);
+
+      let liveDupAd = null;
+      if (!isAlreadyInDb && route.allowed && route.adsetId) {
+        const existingAds = await getCachedAdsForAdset(route.adsetId);
+        const adName = this.formatAdName(automation.ad_name_pattern, {
+          platform: automation.platform,
+          sourceName: automation.source_name,
+          postText: post.message,
+          postId: post.id,
+          postDate: post.createdTime,
+          contentFormat: route.contentFormat
+        });
+        liveDupAd = this.findDuplicateAdInAdset(existingAds, post, adName);
+      }
+
+      let decision = "WILL_SPONSOR";
+      let reason = `Verra sponsorizzato in ${route.campaignName || route.campaignId} -> ${route.adsetName || route.adsetId}`;
+
+      if (isAlreadyInDb) {
+        decision = "ALREADY_SPONSORED";
+        reason = "Bloccato (anti-duplicato: gia sponsorizzato nel registro DB)";
+      } else if (liveDupAd) {
+        decision = "ALREADY_SPONSORED";
+        reason = `Bloccato (anti-duplicato: gia presente nell'AdSet Meta come #${liveDupAd.id})`;
+      } else if (!postTime || postTime < startTimeMs) {
+        decision = "OLDER_THAN_START";
+        reason = "Ignorato (pubblicato prima della data di inizio monitoraggio)";
+      } else if (timelineDecision && timelineDecision.sponsorship_status === "EXCLUDED") {
+        decision = "TIMELINE_EXCLUDED";
+        reason = "Escluso manualmente nella Timeline Post";
+      } else if (!route.allowed) {
+        decision = "FORMAT_EXCLUDED";
+        reason = route.skipReason;
+      } else if (!this.matchesKeywords(post.message, automation.filter_keywords)) {
+        decision = "KEYWORD_SKIPPED";
+        reason = `Senza hashtag richiesto (${automation.filter_keywords})`;
+      } else if (this.shouldExclude(post.message, automation.exclude_keywords)) {
+        decision = "KEYWORD_EXCLUDED";
+        reason = `Contiene parola esclusa (${automation.exclude_keywords})`;
+      }
+
+      const formatLabel = route.contentFormat === "VIDEO_REEL" ? "VIDEO / REEL" : "FOTO / CAROSELLO";
+      const wouldSponsor = decision === "WILL_SPONSOR";
+
+      items.push({
+        id: post.id,
+        postId: post.id,
+        createdTime: post.createdTime,
+        permalink: post.permalink,
+        message: (post.message || "").slice(0, 140),
+        contentFormat: route.contentFormat,
+        postFormat: route.contentFormat,
+        formatLabel,
+        postFormatLabel: formatLabel,
+        decision,
+        willSponsor: wouldSponsor,
+        wouldSponsor,
+        reason,
+        targetCampaignId: route.allowed ? route.campaignId : "",
+        targetCampaignName: route.allowed ? (route.campaignName || route.campaignId) : "",
+        targetAdsetId: route.allowed ? route.adsetId : "",
+        targetAdsetName: route.allowed ? (route.adsetName || route.adsetId) : ""
+      });
+    }
+
+    const wouldSponsorCount = items.filter(i => i.wouldSponsor).length;
+    const alreadySponsoredCount = items.filter(i => i.decision === "ALREADY_SPONSORED").length;
+    const skippedCount = items.length - wouldSponsorCount - alreadySponsoredCount;
+
+    return {
+      postsFetched: items.length,
+      totalInspected: items.length,
+      wouldSponsorCount,
+      willSponsorCount: wouldSponsorCount,
+      alreadySponsoredCount,
+      skippedCount,
+      items
+    };
   }
 
   async runAllDueAutomations(triggerType = "CRON", forceAll = false) {

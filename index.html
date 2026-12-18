@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=6.0">
+    <link rel="stylesheet" href="styles.css?v=6.3">
   </head>
   <body>
     <!-- ================================================================== -->
@@ -653,34 +653,16 @@
     </div>
 
     <!-- ================================================================== -->
-    <!-- GUIDED WIZARD 1: AGGIUNGI / MODIFICA PROFILO META (3 PASSI)        -->
+    <!-- CONFIGURAZIONE RAPIDA AUTOMAZIONE CON VEICOLAZIONE PER TIPOLOGIA   -->
     <!-- ================================================================== -->
     <div class="modal-backdrop" id="automationModal" hidden>
-      <div class="modal-dialog wizard-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-dialog modal-lg wizard-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
         <div class="modal-header">
           <div>
-            <span class="badge-pill" id="autoWizardBadge">CONFIGURAZIONE GUIDATA PROFILO</span>
-            <h3 id="modalTitle">Aggiungi Nuovo Profilo</h3>
+            <span class="badge-pill" id="autoWizardBadge">AUTOMAZIONE &amp; SMISTAMENTO FORMATI</span>
+            <h3 id="modalTitle">Configura Automazione Profilo</h3>
           </div>
           <button class="modal-close" id="closeAutoModalBtn" type="button" aria-label="Chiudi">✕</button>
-        </div>
-
-        <!-- Visual 3-Step Stepper -->
-        <div class="wizard-stepper" id="autoWizardStepper">
-          <button type="button" class="wizard-step-tab active" data-step="1">
-            <span class="wiz-num">1</span>
-            <span class="wiz-label">Profilo Social</span>
-          </button>
-          <div class="wizard-step-line"></div>
-          <button type="button" class="wizard-step-tab" data-step="2">
-            <span class="wiz-num">2</span>
-            <span class="wiz-label">Campagna Meta</span>
-          </button>
-          <div class="wizard-step-line"></div>
-          <button type="button" class="wizard-step-tab" data-step="3">
-            <span class="wiz-num">3</span>
-            <span class="wiz-label">Regole e Conferma</span>
-          </button>
         </div>
 
         <form id="automationForm" class="modal-body" novalidate>
@@ -688,84 +670,167 @@
 
           <div class="wizard-error-box" id="autoWizardError" hidden></div>
 
-          <!-- ==================== WIZARD STEP 1 ==================== -->
-          <div class="wizard-pane" id="autoWizStep1">
-            <p class="wizard-intro">
-              Scegli l'account pubblicitario del cliente e indica quale Pagina Facebook o Profilo Instagram monitorare.
-            </p>
+          <!-- ==================== SEZIONE 1: CLIENTE & CANALE ==================== -->
+          <div class="auto-section-card">
+            <div class="auto-section-head">
+              <span class="wiz-num">1</span>
+              <div>
+                <strong>Cliente e Canale Social</strong>
+                <small>Scegli l'account Meta Ads e il profilo da monitorare (puoi collegare IG + FB insieme in 1 click).</small>
+              </div>
+            </div>
 
-            <div class="form-group">
-              <label for="autoAdAccount">Account Pubblicitario Cliente <span class="req">*</span></label>
-              <select id="autoAdAccount" required></select>
-              <small class="form-hint">Seleziona l'account Meta Ads su cui verranno create le inserzioni.</small>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="autoAdAccount">Account Pubblicitario Cliente <span class="req">*</span></label>
+                <select id="autoAdAccount" required></select>
+              </div>
+
+              <div class="form-group">
+                <label for="autoName">Nome identificativo <span class="req">*</span></label>
+                <input id="autoName" type="text" required placeholder="Es: Sante Vassallo">
+              </div>
             </div>
 
             <div class="form-group">
-              <label>Quale canale social vuoi monitorare? <span class="req">*</span></label>
-              <div class="choice-cards-2" id="autoPlatformCards">
+              <label>Canale social da automatizzare <span class="req">*</span></label>
+              <div class="choice-cards-3" id="autoPlatformCards">
                 <button type="button" class="choice-card active" data-platform="Instagram">
                   <span class="platform-tag ig">INSTAGRAM</span>
-                  <strong>Profilo Instagram Business</strong>
-                  <small>Sponsorizza automaticamente i nuovi post del feed Instagram.</small>
+                  <strong>Solo Instagram</strong>
+                  <small>Monitora il profilo IG Business.</small>
                 </button>
                 <button type="button" class="choice-card" data-platform="Facebook">
                   <span class="platform-tag fb">FACEBOOK</span>
-                  <strong>Pagina Facebook</strong>
-                  <small>Sponsorizza automaticamente i nuovi post pubblicati sulla pagina.</small>
+                  <strong>Solo Facebook</strong>
+                  <small>Monitora la Pagina Facebook.</small>
+                </button>
+                <button type="button" class="choice-card" id="autoBothPlatformCard" data-platform="BOTH">
+                  <span class="platform-tag dual">IG + FB</span>
+                  <strong>Entrambi in 1 Click</strong>
+                  <small>Crea insieme Instagram e Facebook.</small>
                 </button>
               </div>
               <select id="autoPlatform" hidden>
                 <option value="Instagram" selected>Instagram</option>
                 <option value="Facebook">Facebook</option>
+                <option value="BOTH">BOTH</option>
               </select>
             </div>
 
-            <div class="form-group">
-              <label for="autoSource">Seleziona il Profilo / Pagina <span class="req">*</span></label>
-              <select id="autoSource" required></select>
-              <small class="form-hint" id="autoSourceHint">Vengono mostrati i profili collegati all'account pubblicitario scelto.</small>
+            <div class="form-row-2" id="autoSourcesGrid">
+              <div class="form-group">
+                <label for="autoSource" id="autoSingleSourceLabel">Profilo Instagram <span class="req">*</span></label>
+                <select id="autoSource" required></select>
+                <small class="form-hint" id="autoSourceHint">Profili collegati all'account pubblicitario scelto.</small>
+              </div>
+
+              <div class="form-group" id="autoDualFbSourceGroup" hidden>
+                <label for="autoSourceFb">Pagina Facebook abbinata <span class="req">*</span></label>
+                <select id="autoSourceFb"></select>
+                <small class="form-hint">Abbinata automaticamente al profilo Instagram scelto.</small>
+              </div>
             </div>
 
-            <div class="form-group">
-              <label for="autoName">Nome identificativo del Profilo <span class="req">*</span></label>
-              <input id="autoName" type="text" required placeholder="Es: Ristorante Rossi — Instagram">
-              <small class="form-hint">Un nome chiaro per riconoscere subito questo cliente nell'elenco.</small>
+            <div class="duplicate-guard-banner" id="autoDuplicateAlert" hidden>
+              <div class="duplicate-guard-text" id="autoDuplicateAlertText"></div>
+              <button type="button" class="btn btn-secondary btn-xs" id="autoEditExistingConflictBtn">Modifica profilo esistente</button>
             </div>
           </div>
 
-          <!-- ==================== WIZARD STEP 2 ==================== -->
-          <div class="wizard-pane" id="autoWizStep2" hidden>
-            <p class="wizard-intro">
-              Indica in quale Campagna e Gruppo di Inserzioni (AdSet) pubblicare automaticamente i nuovi post.
-            </p>
-
-            <div class="form-group">
-              <label for="autoCampaign">Campagna Meta Ads <span class="req">*</span></label>
-              <select id="autoCampaign" required></select>
+          <!-- ==================== SEZIONE 2: VEICOLAZIONE PER TIPOLOGIA ==================== -->
+          <div class="auto-section-card">
+            <div class="auto-section-head">
+              <span class="wiz-num">2</span>
+              <div>
+                <strong>Veicolazione Post in base alla Tipologia</strong>
+                <small>Decidi se mandare Foto/Caroselli e Video/Reel in due Campagne o AdSet diversi, oppure tutti insieme.</small>
+              </div>
             </div>
 
-            <div class="form-group">
-              <div class="label-with-action">
-                <label for="autoAdset">Gruppo di Inserzioni (AdSet) <span class="req">*</span></label>
+            <div class="choice-cards-4" id="autoRoutingModeCards">
+              <button type="button" class="choice-card" data-routing="SPLIT_BY_FORMAT">
+                <span class="route-pill split">SMISTAMENTO</span>
+                <strong>Smista per Tipologia</strong>
+                <small>Foto/Caroselli in un AdSet &middot; Reel/Video in un altro.</small>
+              </button>
+              <button type="button" class="choice-card active" data-routing="SINGLE">
+                <span class="route-pill all">UNICO ADSET</span>
+                <strong>Tutti nello stesso AdSet</strong>
+                <small>Foto, Caroselli e Reel nello stesso gruppo.</small>
+              </button>
+              <button type="button" class="choice-card" data-routing="ONLY_PHOTO_CAROUSEL">
+                <span class="route-pill photo">SOLO FOTO</span>
+                <strong>Solo Foto e Caroselli</strong>
+                <small>Sponsorizza foto/caroselli, salta i Reel.</small>
+              </button>
+              <button type="button" class="choice-card" data-routing="ONLY_VIDEO_REEL">
+                <span class="route-pill reel">SOLO REEL</span>
+                <strong>Solo Video e Reel</strong>
+                <small>Sponsorizza Video/Reel, salta le foto.</small>
+              </button>
+            </div>
+            <input type="hidden" id="autoRoutingMode" value="SINGLE">
+
+            <!-- Destinazione Principale (Foto/Caroselli oppure Unica) -->
+            <div class="route-target-panel" id="autoPrimaryRouteBox">
+              <div class="route-target-header">
+                <strong id="autoPrimaryRouteTitle">Destinazione Campagna e Gruppo di Inserzioni</strong>
                 <button type="button" class="btn-link" id="autoCloneAdsetInlineBtn" title="Crea subito una copia attiva del gruppo inserzioni selezionato">
                   + Duplica questo AdSet su Meta
                 </button>
               </div>
-              <select id="autoAdset" required></select>
-              <small class="form-hint">Il budget, il pubblico e i posizionamenti vengono ereditati da questo Gruppo di Inserzioni.</small>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="autoCampaign">Campagna Meta Ads <span class="req">*</span></label>
+                  <select id="autoCampaign" required></select>
+                </div>
+
+                <div class="form-group">
+                  <label for="autoAdset">Gruppo di Inserzioni (AdSet) <span class="req">*</span></label>
+                  <select id="autoAdset" required></select>
+                </div>
+              </div>
+
+              <div class="goal-mismatch-hint" id="autoPrimaryGoalWarning" hidden>
+                <strong>Attenzione obiettivo AdSet:</strong> questo gruppo su Meta e impostato su <em>Visualizzazioni del video (ThruPlay)</em> e rifiutera Foto e Caroselli. Scegli un AdSet con obiettivo <em>Interazioni con i post</em> o <em>Copertura</em> per Foto/Caroselli.
+              </div>
             </div>
 
-            <div class="smart-cta-box" id="autoSmartCtaBox">
+            <!-- Destinazione Secondaria dedicata a Video / Reel (visibile in SPLIT_BY_FORMAT) -->
+            <div class="route-target-panel route-target-reel" id="autoReelRouteBox" hidden>
+              <div class="route-target-header">
+                <strong>🎬 Destinazione dedicata a Video e Reel</strong>
+                <button type="button" class="btn-link" id="autoCloneReelAdsetInlineBtn" title="Crea subito una copia attiva dell'AdSet selezionato per i Reel">
+                  + Duplica AdSet Reel su Meta
+                </button>
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="autoReelCampaign">Campagna per Video / Reel <span class="req">*</span></label>
+                  <select id="autoReelCampaign"></select>
+                </div>
+
+                <div class="form-group">
+                  <label for="autoReelAdset">Gruppo di Inserzioni per Video / Reel <span class="req">*</span></label>
+                  <select id="autoReelAdset"></select>
+                </div>
+              </div>
+              <small class="form-hint">Qui puoi usare una campagna Visualizzazioni Video / ThruPlay oppure un AdSet dedicato ai Reel nella stessa campagna.</small>
+            </div>
+
+            <div class="smart-cta-box" id="autoSmartCtaBox" hidden>
               <div class="smart-cta-notice" id="autoObjectiveNotice" hidden>
-                <strong>Campagna con obiettivo Traffico / Conversioni rilevata:</strong>
-                <span>Meta richiede obbligatoriamente un URL di destinazione (pulsante CTA) per creare inserzioni in questa campagna.</span>
+                <strong>Campagna Traffico / Conversioni rilevata:</strong>
+                <span>Inserisci l'URL del sito web per il pulsante CTA richiesto da Meta.</span>
               </div>
 
               <div class="form-row-2">
                 <div class="form-group">
                   <label for="autoCtaLink">URL Sito Web / Link Pulsante (Opzionale)</label>
                   <input id="autoCtaLink" type="url" placeholder="https://www.sito-cliente.it">
-                  <small class="form-hint">Lascia vuoto per campagne Interazione; compilalo per campagne Traffico.</small>
                 </div>
 
                 <div class="form-group">
@@ -783,48 +848,32 @@
             </div>
           </div>
 
-          <!-- ==================== WIZARD STEP 3 ==================== -->
-          <div class="wizard-pane" id="autoWizStep3" hidden>
-            <p class="wizard-intro">
-              Scegli quali post sponsorizzare e verifica il riepilogo prima di attivare il profilo.
-            </p>
-
-            <div class="form-group">
-              <label>Quali post pubblicati vuoi sponsorizzare?</label>
-              <div class="choice-cards-2" id="autoFilterModeCards">
-                <button type="button" class="choice-card active" data-filter-mode="ALL">
-                  <strong>Tutti i nuovi post</strong>
-                  <small>Ogni nuovo POST pubblicato d'ora in poi verra sponsorizzato (escluse Storie e Reel).</small>
-                </button>
-                <button type="button" class="choice-card" data-filter-mode="KEYWORDS">
-                  <strong>Solo con hashtag / parole</strong>
-                  <small>Sponsorizza solo i post che contengono uno specifico hashtag (es. #adv, #promo).</small>
-                </button>
+          <!-- ==================== SEZIONE 3: CONTROLLO ANTI-DUPLICATI & FILTRI ==================== -->
+          <div class="auto-section-card">
+            <div class="auto-section-head">
+              <span class="wiz-num">3</span>
+              <div>
+                <strong>Controllo Anti-Duplicati e Regole di Uscita</strong>
+                <small>Nessun post viene mai sponsorizzato due volte (verifica incrociata su archivio DB + inserzioni gia presenti nell'AdSet Meta).</small>
               </div>
-            </div>
-
-            <div class="form-group" id="autoKeywordsBox" hidden>
-              <label for="autoKeywords">Hashtag o parole chiave richieste</label>
-              <input id="autoKeywords" type="text" placeholder="Es: #sponsor, #promo, offerta">
-              <small class="form-hint">Separa piu parole o hashtag con una virgola. Basta che il post ne contenga almeno una.</small>
             </div>
 
             <div class="form-row-2">
               <div class="form-group">
-                <label for="autoInterval">Pianificazione controllo</label>
-                <select id="autoInterval">
-                  <option value="24" selected>Ogni giorno alle ore 18:00 (Consigliato)</option>
-                  <option value="12">Ogni 12 Ore</option>
-                  <option value="6">Ogni 6 Ore</option>
-                  <option value="3">Ogni 3 Ore</option>
-                  <option value="1">Ogni Ora</option>
-                  <option value="0.5">Ogni 30 Minuti</option>
-                  <option value="0.25">Ogni 15 Minuti</option>
-                </select>
+                <div class="label-with-action">
+                  <label for="autoStartTime">Sponsorizza solo post usciti dopo:</label>
+                  <div class="inline-preset-btns">
+                    <button type="button" class="btn-link" id="autoStartNowBtn">Da adesso</button>
+                    <span>&middot;</span>
+                    <button type="button" class="btn-link" id="autoStartTodayBtn">Da oggi 00:00</button>
+                  </div>
+                </div>
+                <input id="autoStartTime" type="datetime-local">
+                <small class="form-hint">Impostando "Da adesso" eviti che vecchi post gia sponsorizzati in altri gruppi vengano ripresi.</small>
               </div>
 
               <div class="form-group">
-                <label for="autoAdStatus">Stato inserzioni create</label>
+                <label for="autoAdStatus">Stato inserzioni create su Meta</label>
                 <select id="autoAdStatus">
                   <option value="ACTIVE" selected>Attive Subito (Automatico)</option>
                   <option value="PAUSED">In Pausa (Approva manualmente su Meta)</option>
@@ -832,17 +881,44 @@
               </div>
             </div>
 
+            <div class="form-group">
+              <label>Filtro contenuti (Opzionale)</label>
+              <div class="choice-cards-2" id="autoFilterModeCards">
+                <button type="button" class="choice-card active" data-filter-mode="ALL">
+                  <strong>Tutti i nuovi contenuti idonei</strong>
+                  <small>Ogni post uscito dopo la data sopra (Storie 24h sempre escluse).</small>
+                </button>
+                <button type="button" class="choice-card" data-filter-mode="KEYWORDS">
+                  <strong>Solo con hashtag / parole specifiche</strong>
+                  <small>Sponsorizza solo se il testo contiene es. #adv, #promo.</small>
+                </button>
+              </div>
+            </div>
+
+            <div class="form-group" id="autoKeywordsBox" hidden>
+              <label for="autoKeywords">Hashtag o parole chiave richieste</label>
+              <input id="autoKeywords" type="text" placeholder="Es: #sponsor, #promo, offerta">
+            </div>
+
             <details class="advanced-box">
-              <summary>Opzioni avanzate (Esclusioni, Limite 50 Ads, Regole Meta, Data inizio)</summary>
+              <summary>Opzioni avanzate (Link CTA manuale, Esclusioni, Limite 50 Ads, Frequenza, Regole Meta)</summary>
               <div class="advanced-box-body">
                 <div class="form-row-2">
                   <div class="form-group">
-                    <label for="autoExcludeKeywords">Salta post se contiene queste parole</label>
-                    <input id="autoExcludeKeywords" type="text" placeholder="Es: #nosponsor, #organico">
+                    <label for="autoInterval">Pianificazione controllo</label>
+                    <select id="autoInterval">
+                      <option value="24" selected>Ogni giorno alle ore 18:00 (Consigliato)</option>
+                      <option value="12">Ogni 12 Ore</option>
+                      <option value="6">Ogni 6 Ore</option>
+                      <option value="3">Ogni 3 Ore</option>
+                      <option value="1">Ogni Ora</option>
+                      <option value="0.5">Ogni 30 Minuti</option>
+                      <option value="0.25">Ogni 15 Minuti</option>
+                    </select>
                   </div>
                   <div class="form-group">
-                    <label for="autoStartTime">Sponsorizza solo post usciti dopo il:</label>
-                    <input id="autoStartTime" type="datetime-local">
+                    <label for="autoExcludeKeywords">Salta post se contiene queste parole</label>
+                    <input id="autoExcludeKeywords" type="text" placeholder="Es: #nosponsor, #organico">
                   </div>
                 </div>
 
@@ -877,10 +953,15 @@
                   </div>
                 </div>
 
-                <div class="form-group">
-                  <label for="autoNamePattern">Formato nome inserzioni</label>
-                  <input id="autoNamePattern" type="text" value="ADV - {platform} - {post}">
-                  <small class="form-hint">Variabili: <code>{platform}</code>, <code>{post}</code>, <code>{date}</code>, <code>{id}</code></small>
+                <div class="form-row-2">
+                  <div class="form-group">
+                    <label for="autoNamePattern">Formato nome inserzioni</label>
+                    <input id="autoNamePattern" type="text" value="ADV - {platform} - {type} - {post}">
+                    <small class="form-hint">Variabili: <code>{platform}</code>, <code>{type}</code> (POST/REEL), <code>{post}</code>, <code>{date}</code>, <code>{id}</code></small>
+                  </div>
+                  <div class="form-group" style="justify-content: flex-end;">
+                    <button type="button" class="btn btn-ghost btn-xs" id="autoToggleCtaManualBtn">Mostra / Modifica Link CTA</button>
+                  </div>
                 </div>
               </div>
             </details>
@@ -889,16 +970,17 @@
 
             <label class="switch-label">
               <input type="checkbox" id="autoEnabled" checked>
-              <span><strong>Attiva subito il monitoraggio</strong> (i post pubblicati in passato non verranno mai toccati)</span>
+              <span><strong>Profilo attivo</strong> (controllo automatico alle 18:00 con filtro anti-duplicati attivo)</span>
             </label>
           </div>
 
           <div class="modal-footer wizard-footer">
             <button class="btn btn-ghost" id="cancelAutoModalBtn" type="button">Annulla</button>
             <div class="wizard-nav-btns">
-              <button class="btn btn-secondary" id="autoWizPrevBtn" type="button" hidden>&larr; Indietro</button>
-              <button class="btn btn-primary" id="autoWizNextBtn" type="button">Continua &rarr;</button>
-              <button class="btn btn-primary" id="saveAutoBtn" type="submit" hidden>
+              <button class="btn btn-secondary" id="autoPreviewDraftBtn" type="button" title="Controlla in anteprima quali post verrebbero presi e dove andrebbero, senza creare alcuna inserzione">
+                Simula Anteprima Post
+              </button>
+              <button class="btn btn-primary" id="saveAutoBtn" type="submit">
                 <span class="spinner" id="saveAutoSpinner" hidden></span>
                 <span id="saveAutoBtnLabel">Salva e Attiva Profilo</span>
               </button>
@@ -1162,6 +1244,40 @@
       </div>
     </div>
 
-    <script src="app.js?v=6.2"></script>
+    <!-- ================================================================== -->
+    <!-- MODAL: SIMULAZIONE & ANTEPRIMA SMISTAMENTO POST (ZERO ADS CREATE)  -->
+    <!-- ================================================================== -->
+    <div class="modal-backdrop" id="previewModal" hidden>
+      <div class="modal-dialog modal-lg" role="dialog" aria-modal="true" aria-labelledby="previewModalTitle">
+        <div class="modal-header">
+          <div>
+            <span class="badge-pill">SIMULAZIONE CONTROLLO (NESSUNA INSERZIONE CREATA)</span>
+            <h3 id="previewModalTitle">Anteprima Smistamento e Anti-Duplicati</h3>
+          </div>
+          <button class="modal-close" id="closePreviewModalBtn" type="button" aria-label="Chiudi">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="wizard-summary-card" id="previewModalSummary"></div>
+          <div class="table-container" style="margin-top: 12px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Data Post</th>
+                  <th>Tipologia</th>
+                  <th>Contenuto</th>
+                  <th>Esito e Destinazione</th>
+                </tr>
+              </thead>
+              <tbody id="previewModalBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-primary btn-sm" id="donePreviewModalBtn" type="button">Chiudi Anteprima</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="app.js?v=6.3"></script>
   </body>
 </html>

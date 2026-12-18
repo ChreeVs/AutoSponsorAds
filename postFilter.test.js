@@ -662,3 +662,171 @@ test("MetaService.preloadForAutomations batches 10+ profiles into 2 HTTP calls a
   assert.equal(routed.ad.id, "ad_routed_to_engagement");
   assert.equal(routed.adsetIdUsed, "adset_post_engagement");
 });
+
+test("classifyPostFormat & SPLIT_BY_FORMAT routing + live Meta AdSet anti-duplicate lock + preview simulation", async () => {
+  const { classifyPostFormat, extractCanonicalPostKeys } = require("./postFilter");
+  const AutomationEngine = require("./automationEngine");
+  const db = require("./db");
+  await db.initDb();
+
+  // 1. Format classification assertions
+  assert.equal(classifyPostFormat({ id: "1", mediaType: "IMAGE", message: "Foto singola" }), "PHOTO_CAROUSEL");
+  assert.equal(
+    classifyPostFormat({
+      id: "2",
+      mediaType: "CAROUSEL_ALBUM",
+      isVideo: true, // even if a carousel contains a video slide, Meta THRUPLAY rejects carousels (#1815408)
+      permalink: "https://www.instagram.com/p/CAROUSEL123/"
+    }),
+    "PHOTO_CAROUSEL"
+  );
+  assert.equal(
+    classifyPostFormat({
+      id: "page1_3",
+      attachmentType: "multi_share",
+      imageCount: 4,
+      message: "Carosello Facebook"
+    }),
+    "PHOTO_CAROUSEL"
+  );
+  assert.equal(
+    classifyPostFormat({
+      id: "4",
+      mediaType: "VIDEO",
+      media_product_type: "REELS",
+      permalink: "https://www.instagram.com/reel/REEL999/"
+    }),
+    "VIDEO_REEL"
+  );
+  assert.equal(
+    classifyPostFormat({
+      id: "page1_5",
+      isReel: true,
+      permalink: "https://www.facebook.com/reel/555666777/"
+    }),
+    "VIDEO_REEL"
+  );
+
+  // Canonical post keys match across raw ID, fbid suffix, and IG shortcode
+  const keys = extractCanonicalPostKeys({
+    id: "12345_987654321",
+    permalink: "https://www.instagram.com/reel/DDxYz123/?utm_source=ig_web"
+  });
+  assert.ok(keys.includes("12345_987654321"));
+  assert.ok(keys.includes("fbid:987654321"));
+  assert.ok(keys.includes("igcode:DDxYz123"));
+
+  // 2. Save SPLIT_BY_FORMAT automation in DB and test routing + anti-duplicate guard
+  const splitAuto = await db.saveAutomation({
+    id: "auto_split_format_test",
+    name: "Sante Vassallo — Instagram",
+    platform: "Instagram",
+    source_id: "ig_sante_test",
+    source_name: "centro_odontoiatrico_vassallo",
+    page_id: "page_sante_test",
+    ad_account_id: "act_sante",
+    content_routing_mode: "SPLIT_BY_FORMAT",
+    campaign_id: "camp_photo",
+    campaign_name: "Campagna Interazioni Foto/Caroselli",
+    adset_id: "adset_photo",
+    adset_name: "AdSet Foto e Caroselli",
+    reel_campaign_id: "camp_reel",
+    reel_campaign_name: "Campagna ThruPlay Video/Reel",
+    reel_adset_id: "adset_reel",
+    reel_adset_name: "AdSet Video e Reel",
+    start_time: "2026-12-18T00:00:00.000Z",
+    enabled: true
+  });
+
+  assert.equal(splitAuto.content_routing_mode, "SPLIT_BY_FORMAT");
+  assert.equal(splitAuto.reel_campaign_id, "camp_reel");
+  assert.equal(splitAuto.reel_adset_id, "adset_reel");
+
+  const createdCalls = [];
+  const mockEngine = new AutomationEngine({});
+  mockEngine.meta = {
+    isConfigured: () => true,
+    getInstagramMedia: async () => [
+      {
+        id: "ig_carousel_new_1",
+        message: "Carosello implantologia 24H",
+        mediaType: "CAROUSEL_ALBUM",
+        createdTime: "2026-12-18T10:00:00.000Z",
+        permalink: "https://www.instagram.com/p/NEWCAR1/"
+      },
+      {
+        id: "ig_reel_new_2",
+        message: "Reel testimonianza paziente",
+        mediaType: "VIDEO",
+        media_product_type: "REELS",
+        isReel: true,
+        createdTime: "2026-12-18T11:00:00.000Z",
+        permalink: "https://www.instagram.com/reel/NEWREEL2/"
+      },
+      {
+        id: "ig_reel_already_in_meta_3",
+        message: "Reel gia presente manualmente nell AdSet Meta",
+        mediaType: "VIDEO",
+        media_product_type: "REELS",
+        isReel: true,
+        createdTime: "2026-12-18T11:30:00.000Z",
+        permalink: "https://www.instagram.com/reel/DUPREEL3/"
+      }
+    ],
+    getAdsetAds: async (adsetId) => {
+      if (adsetId === "adset_reel") {
+        return [
+          {
+            id: "existing_meta_ad_777",
+            name: "Ad pre-esistente su Meta",
+            status: "ACTIVE",
+            creative: {
+              id: "cre_777",
+              source_instagram_media_id: "ig_reel_already_in_meta_3"
+            }
+          }
+        ];
+      }
+      return [];
+    },
+    createPostCreativeAndAd: async (params) => {
+      createdCalls.push(params);
+      return {
+        creative: { id: `cre_${createdCalls.length}` },
+        ad: { id: `ad_new_${createdCalls.length}` },
+        adsetIdUsed: params.adsetId
+      };
+    }
+  };
+
+  // Dry-run preview BEFORE running must create 0 ads and accurately predict 2 new + 1 live-Meta duplicate
+  const previewBefore = await mockEngine.previewSingleAutomation(splitAuto);
+  assert.equal(createdCalls.length, 0, "Preview must NEVER create Ads on Meta");
+  assert.equal(previewBefore.wouldSponsorCount, 2);
+  assert.equal(previewBefore.alreadySponsoredCount, 1);
+
+  const carouselPreview = previewBefore.items.find((i) => i.postId === "ig_carousel_new_1");
+  const reelPreview = previewBefore.items.find((i) => i.postId === "ig_reel_new_2");
+  const dupPreview = previewBefore.items.find((i) => i.postId === "ig_reel_already_in_meta_3");
+  assert.equal(carouselPreview.targetAdsetId, "adset_photo");
+  assert.equal(reelPreview.targetAdsetId, "adset_reel");
+  assert.equal(dupPreview.decision, "ALREADY_SPONSORED");
+
+  // Execute automation: Carousel -> adset_photo, Reel -> adset_reel, Duplicate in Meta -> skipped & locked!
+  const runReport = await mockEngine.runSingleAutomation(splitAuto, "MANUAL_SINGLE");
+  assert.equal(runReport.adsCreated, 2);
+  assert.equal(createdCalls.length, 2);
+
+  const photoCall = createdCalls.find((c) => c.postId === "ig_carousel_new_1");
+  const reelCall = createdCalls.find((c) => c.postId === "ig_reel_new_2");
+  assert.equal(photoCall.adsetId, "adset_photo");
+  assert.equal(reelCall.adsetId, "adset_reel");
+
+  // Running a second time creates 0 ads (all 3 locked in processed_posts)
+  const secondRun = await mockEngine.runSingleAutomation(splitAuto, "MANUAL_SINGLE");
+  assert.equal(secondRun.adsCreated, 0);
+  assert.equal(createdCalls.length, 2);
+
+  await db.deleteAutomation("auto_split_format_test");
+});
+

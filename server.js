@@ -6,7 +6,37 @@ const db = require("./db");
 const MetaService = require("./metaService");
 const AutomationEngine = require("./automationEngine");
 const PubblieService = require("./pubblieService");
-const { detectMetaPlatform, isStandardPostFormat, deduplicateTimelineItems, findMatchingMetaPost, normalizeTextForMatch } = require("./postFilter");
+const { detectMetaPlatform, isStandardPostFormat, deduplicateTimelineItems, findMatchingMetaPost, normalizeTextForMatch, classifyPostFormat } = require("./postFilter");
+
+function getAutomationCoveredFormats(mode = "SINGLE") {
+  if (mode === "ONLY_PHOTO_CAROUSEL") return { photo: true, reel: false };
+  if (mode === "ONLY_VIDEO_REEL") return { photo: false, reel: true };
+  return { photo: true, reel: true }; // SINGLE and SPLIT_BY_FORMAT both cover Photo/Carousel AND Video/Reel
+}
+
+function findConflictingActiveAutomation(candidate, allAutomations = [], excludeIds = []) {
+  if (!candidate || candidate.enabled === false) return null;
+  const candKw = String(candidate.filter_keywords || "").trim().toLowerCase();
+  const candFormats = getAutomationCoveredFormats(candidate.content_routing_mode || "SINGLE");
+
+  for (const existing of allAutomations) {
+    if (!existing || !existing.enabled) continue;
+    if (excludeIds.includes(existing.id)) continue;
+    if (String(existing.platform || "").toLowerCase() !== String(candidate.platform || "").toLowerCase()) continue;
+    if (String(existing.source_id || "") !== String(candidate.source_id || "")) continue;
+
+    const existFormats = getAutomationCoveredFormats(existing.content_routing_mode || "SINGLE");
+    const overlapsFormat = (candFormats.photo && existFormats.photo) || (candFormats.reel && existFormats.reel);
+    if (!overlapsFormat) continue;
+
+    // Allow two rules on the same channel ONLY if both specify distinct keyword filters
+    const existKw = String(existing.filter_keywords || "").trim().toLowerCase();
+    if (candKw && existKw && candKw !== existKw) continue;
+
+    return existing;
+  }
+  return null;
+}
 
 const ROOT = typeof __dirname !== "undefined" ? __dirname : "/";
 const env = { ...loadEnv(path.join(ROOT, ".env")), ...(typeof process !== "undefined" && process.env ? process.env : {}) };
@@ -538,43 +568,96 @@ async function handleApi(req, res, url) {
 
     if (url.pathname === "/api/automations" && req.method === "POST") {
       const body = await readJsonBody(req);
-      if (!body.name || !body.platform || !body.source_id || !body.ad_account_id || !body.campaign_id || !body.adset_id) {
-        return json(res, 400, { error: "Campi obbligatori mancanti: nome, piattaforma, fonte, account, campagna, gruppo." });
+      const channelEntries = Array.isArray(body.channels) && body.channels.length > 0
+        ? body.channels
+        : [
+            {
+              id: body.id || "",
+              name: body.name,
+              platform: body.platform,
+              source_id: body.source_id,
+              source_name: body.source_name || "",
+              page_id: body.page_id || ""
+            }
+          ];
+
+      for (const ch of channelEntries) {
+        if (!ch.name || !ch.platform || !ch.source_id || !body.ad_account_id || !body.campaign_id || !body.adset_id) {
+          return json(res, 400, { error: "Campi obbligatori mancanti: nome, piattaforma, fonte, account, campagna, gruppo." });
+        }
       }
 
-      const parsedInterval = Number(body.check_interval_hours);
-      const item = {
-        id: body.id || `auto_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`,
-        name: body.name.trim(),
-        enabled: body.enabled ?? true,
-        platform: body.platform,
-        source_id: body.source_id,
-        source_name: body.source_name || "",
-        page_id: body.page_id || "",
-        ad_account_id: body.ad_account_id,
-        ad_account_name: body.ad_account_name || "",
-        campaign_id: body.campaign_id,
-        campaign_name: body.campaign_name || "",
-        adset_id: body.adset_id,
-        adset_name: body.adset_name || "",
-        rule_id: body.rule_id || "",
-        rule_name: body.rule_name || "",
-        ad_name_pattern: body.ad_name_pattern || "ADV - {platform} - {post}",
-        ad_status: body.ad_status || "PAUSED",
-        check_interval_hours: (!isNaN(parsedInterval) && parsedInterval > 0) ? parsedInterval : 24,
-        filter_keywords: body.filter_keywords || "",
-        exclude_keywords: body.exclude_keywords || "",
-        cta_link: (body.cta_link || "").trim(),
-        cta_type: body.cta_type || "LEARN_MORE",
-        start_time: body.start_time || new Date().toISOString(),
-        adset_full_strategy: body.adset_full_strategy || "ROTATE_OLDEST",
-        adset_clone_source_id: body.adset_clone_source_id || "",
-        adset_clone_name_pattern: body.adset_clone_name_pattern || "",
-        created_at: new Date().toISOString()
-      };
+      const routingMode = body.content_routing_mode || "SINGLE";
+      if (routingMode === "SPLIT_BY_FORMAT" && (!body.reel_campaign_id || !body.reel_adset_id)) {
+        return json(res, 400, { error: "Per lo smistamento per tipologia seleziona anche la Campagna e il Gruppo Inserzioni dedicati ai Video/Reel." });
+      }
 
-      const saved = await db.saveAutomation(item);
-      return json(res, 201, { ok: true, data: saved });
+      const existingAutos = await db.getAutomations();
+      const parsedInterval = Number(body.check_interval_hours);
+      const toSaveList = [];
+
+      for (const ch of channelEntries) {
+        const candidate = {
+          id: ch.id || `auto_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`,
+          name: String(ch.name).trim(),
+          enabled: body.enabled ?? true,
+          platform: ch.platform,
+          source_id: ch.source_id,
+          source_name: ch.source_name || "",
+          page_id: ch.page_id || (ch.platform === "Facebook" ? ch.source_id : ""),
+          ad_account_id: body.ad_account_id,
+          ad_account_name: body.ad_account_name || "",
+          campaign_id: body.campaign_id,
+          campaign_name: body.campaign_name || "",
+          adset_id: body.adset_id,
+          adset_name: body.adset_name || "",
+          content_routing_mode: routingMode,
+          reel_campaign_id: routingMode === "SPLIT_BY_FORMAT" ? (body.reel_campaign_id || "") : "",
+          reel_campaign_name: routingMode === "SPLIT_BY_FORMAT" ? (body.reel_campaign_name || "") : "",
+          reel_adset_id: routingMode === "SPLIT_BY_FORMAT" ? (body.reel_adset_id || "") : "",
+          reel_adset_name: routingMode === "SPLIT_BY_FORMAT" ? (body.reel_adset_name || "") : "",
+          reel_cta_link: routingMode === "SPLIT_BY_FORMAT" ? (body.reel_cta_link || "").trim() : "",
+          reel_cta_type: body.reel_cta_type || "LEARN_MORE",
+          rule_id: body.rule_id || "",
+          rule_name: body.rule_name || "",
+          ad_name_pattern: body.ad_name_pattern || "ADV - {platform} - {post}",
+          ad_status: body.ad_status || "PAUSED",
+          check_interval_hours: (!isNaN(parsedInterval) && parsedInterval > 0) ? parsedInterval : 24,
+          filter_keywords: body.filter_keywords || "",
+          exclude_keywords: body.exclude_keywords || "",
+          cta_link: (body.cta_link || "").trim(),
+          cta_type: body.cta_type || "LEARN_MORE",
+          start_time: body.start_time || new Date().toISOString(),
+          adset_full_strategy: body.adset_full_strategy || "ROTATE_OLDEST",
+          adset_clone_source_id: body.adset_clone_source_id || "",
+          adset_clone_name_pattern: body.adset_clone_name_pattern || "",
+          created_at: new Date().toISOString()
+        };
+
+        const conflict = findConflictingActiveAutomation(candidate, existingAutos, candidate.id ? [candidate.id] : []);
+        if (conflict) {
+          return json(res, 400, {
+            error: `Blocco Anti-Duplicati: il canale ${candidate.platform} "${candidate.source_name || candidate.source_id}" è già attivo nel profilo "${conflict.name}" per la stessa tipologia di post. Modifica il profilo esistente (attivando lo Smistamento Foto/Caroselli vs Video/Reel) oppure metti in pausa il vecchio profilo.`
+          });
+        }
+        toSaveList.push(candidate);
+      }
+
+      const savedList = [];
+      for (const item of toSaveList) {
+        const saved = await db.saveAutomation(item);
+        savedList.push(saved);
+      }
+      return json(res, 201, { ok: true, data: savedList[0], createdList: savedList });
+    }
+
+    if (url.pathname === "/api/automations/preview" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      if (!body.platform || !body.source_id) {
+        return json(res, 400, { error: "Seleziona prima piattaforma e profilo social da simulare." });
+      }
+      const preview = await engine.previewSingleAutomation(body);
+      return json(res, 200, { ok: true, preview });
     }
 
     if (url.pathname === "/api/automations/run-all" && req.method === "POST") {
@@ -598,12 +681,30 @@ async function handleApi(req, res, url) {
         const existing = await db.getAutomation(autoId);
         if (!existing) return json(res, 404, { error: "Automazione non trovata" });
 
-        const updated = await db.saveAutomation({
+        const merged = {
           ...existing,
           ...body,
           id: autoId
-        });
+        };
+        if (merged.content_routing_mode === "SPLIT_BY_FORMAT" && (!merged.reel_campaign_id || !merged.reel_adset_id)) {
+          return json(res, 400, { error: "Per lo smistamento per tipologia seleziona anche la Campagna e il Gruppo Inserzioni dedicati ai Video/Reel." });
+        }
+
+        const allAutos = await db.getAutomations();
+        const conflict = findConflictingActiveAutomation(merged, allAutos, [autoId]);
+        if (conflict) {
+          return json(res, 400, {
+            error: `Blocco Anti-Duplicati: il canale ${merged.platform} "${merged.source_name || merged.source_id}" è già attivo nel profilo "${conflict.name}" per la stessa tipologia di post.`
+          });
+        }
+
+        const updated = await db.saveAutomation(merged);
         return json(res, 200, { ok: true, data: updated });
+      }
+
+      if (subAction === "/preview" && req.method === "POST") {
+        const preview = await engine.previewSingleAutomation(autoId);
+        return json(res, 200, { ok: true, preview });
       }
 
       if (!subAction && req.method === "DELETE") {
@@ -613,7 +714,20 @@ async function handleApi(req, res, url) {
 
       if (subAction === "/toggle" && req.method === "POST") {
         const body = await readJsonBody(req);
-        const item = await db.toggleAutomation(autoId, Boolean(body.enabled));
+        const nextEnabled = Boolean(body.enabled);
+        if (nextEnabled) {
+          const targetAuto = await db.getAutomation(autoId);
+          if (targetAuto) {
+            const allAutos = await db.getAutomations();
+            const conflict = findConflictingActiveAutomation({ ...targetAuto, enabled: true }, allAutos, [autoId]);
+            if (conflict) {
+              return json(res, 400, {
+                error: `Blocco Anti-Duplicati: non puoi attivare "${targetAuto.name}" perché il canale è già monitorato da "${conflict.name}" per gli stessi formati. Disattiva prima l'altro profilo o usa formati distinti.`
+              });
+            }
+          }
+        }
+        const item = await db.toggleAutomation(autoId, nextEnabled);
         return json(res, 200, { ok: true, data: item });
       }
 
@@ -1352,21 +1466,51 @@ async function handleApi(req, res, url) {
                     }
                   }
 
+                  const accStatus = String(acc.status || p.status || "").toUpperCase();
+                  const isFuture = accStatus === "PUBLISHED" ? false : (new Date(postDate).getTime() > now.getTime());
+                  const isReelItem = Boolean(acc.isReel || p.isReel) || classifyPostFormat(p) === "VIDEO_REEL";
+
+                  // Applica eventuale smistamento per tipologia (Foto/Caroselli vs Video/Reel) configurato sull'automazione collegata
+                  const linkedAuto = matchingMapping?.automation_id
+                    ? automations.find(a => a.id === matchingMapping.automation_id)
+                    : null;
+                  let effectiveMapping = matchingMapping ? { ...matchingMapping } : null;
+                  let formatExcludedByAuto = false;
+
+                  if (linkedAuto) {
+                    const rMode = linkedAuto.content_routing_mode || "SINGLE";
+                    if (rMode === "ONLY_PHOTO_CAROUSEL" && isReelItem) {
+                      formatExcludedByAuto = true;
+                    } else if (rMode === "ONLY_VIDEO_REEL" && !isReelItem) {
+                      formatExcludedByAuto = true;
+                    } else if (rMode === "SPLIT_BY_FORMAT" && isReelItem && linkedAuto.reel_adset_id && effectiveMapping) {
+                      effectiveMapping = {
+                        ...effectiveMapping,
+                        campaign_id: linkedAuto.reel_campaign_id || effectiveMapping.campaign_id,
+                        campaign_name: linkedAuto.reel_campaign_name || effectiveMapping.campaign_name,
+                        adset_id: linkedAuto.reel_adset_id,
+                        adset_name: linkedAuto.reel_adset_name || linkedAuto.reel_adset_id,
+                        cta_link: linkedAuto.reel_cta_link || effectiveMapping.cta_link,
+                        cta_type: linkedAuto.reel_cta_type || effectiveMapping.cta_type
+                      };
+                    }
+                  }
+
                   // Decisione manuale salvata (cerca per itemId, id legacy senza suffisso, oppure per id del post originale)
                   let decision = decisions[itemId] || decisions[`pub_${p.id}`] || decisions[p.id];
                   let flowStatus = decision?.sponsorship_status;
                   if (!flowStatus) {
-                    flowStatus = matchingMapping ? (matchingMapping.auto_sponsor_on_publish ? "INCLUDED" : "EXCLUDED") : "INCLUDED";
+                    if (formatExcludedByAuto) {
+                      flowStatus = "EXCLUDED";
+                    } else {
+                      flowStatus = effectiveMapping ? (effectiveMapping.auto_sponsor_on_publish ? "INCLUDED" : "EXCLUDED") : "INCLUDED";
+                    }
                   }
 
                   const isAlreadyProcessed = processedPosts.find(pp => pp.post_id === p.id || pp.post_id === itemId || pp.post_id === `pub_${p.id}`);
                   if (isAlreadyProcessed || flowStatus === "SPONSORED") {
                     flowStatus = "SPONSORED";
                   }
-
-                  const accStatus = String(acc.status || p.status || "").toUpperCase();
-                  const isFuture = accStatus === "PUBLISHED" ? false : (new Date(postDate).getTime() > now.getTime());
-                  const isReelItem = Boolean(acc.isReel || p.isReel);
 
                   localItems.push({
                     id: itemId,
@@ -1379,7 +1523,7 @@ async function handleApi(req, res, url) {
                     providers: [channelProvider],
                     isMetaCompatible: true,
                     projectId: pId,
-                    projectName: matchingMapping?.project_name || projectNameFallback,
+                    projectName: effectiveMapping?.project_name || projectNameFallback,
                     channelId,
                     channelIds: channelId ? [channelId] : (p.channelIds || []),
                     channelName,
@@ -1395,7 +1539,7 @@ async function handleApi(req, res, url) {
                     pubblieStatus: accStatus || p.status,
                     flowStatus,
                     adId: isAlreadyProcessed?.ad_id || decision?.ad_id || "",
-                    mapping: matchingMapping || null,
+                    mapping: effectiveMapping,
                     customTarget: decision?.custom_target || null
                   });
                 }

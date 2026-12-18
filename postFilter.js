@@ -417,11 +417,103 @@ function deduplicateTimelineItems(items = []) {
   return result;
 }
 
+/**
+ * Classifies a post into one of two Meta Ads routing buckets:
+ * - "VIDEO_REEL": Single video posts and Reels (compatible with Video Views / ThruPlay AND Engagement AdSets).
+ * - "PHOTO_CAROUSEL": Single image posts, Carousels (`CAROUSEL_ALBUM`, multi-photo `album`), links, and text posts
+ *   (Note: even a mixed carousel with a video slide is classified as "PHOTO_CAROUSEL" because Meta Video-Views AdSets
+ *   reject all multi-card carousels with #1815408).
+ */
+function classifyPostFormat(post = {}) {
+  if (!post || typeof post !== "object") return "PHOTO_CAROUSEL";
+
+  const mediaType = String(post.mediaType || post.media_type || "").toUpperCase().trim();
+  const mediaProductType = String(post.mediaProductType || post.media_product_type || "").toUpperCase().trim();
+  const rootAtt = post.attachments?.data?.[0];
+  const attachmentType = String(
+    post.attachmentType || rootAtt?.type || rootAtt?.media_type || ""
+  ).toLowerCase().trim();
+  const subCount = Array.isArray(rootAtt?.subattachments?.data) ? rootAtt.subattachments.data.length : 0;
+
+  // 1. Multi-card Carousels / Multi-photo albums ALWAYS belong to PHOTO_CAROUSEL
+  if (
+    mediaType === "CAROUSEL_ALBUM" ||
+    subCount >= 2 ||
+    Number(post.imageCount || 0) > 1 ||
+    /album|multi|carousel/.test(attachmentType)
+  ) {
+    return "PHOTO_CAROUSEL";
+  }
+
+  // 2. Reels and Single Videos belong to VIDEO_REEL
+  const postFmt = String(post.postFormat || post.postType || post.format || "").toUpperCase().trim();
+  const urlStr = String(post.permalink || post.permalink_url || post.link || "").toLowerCase();
+
+  if (
+    post.isReel === true ||
+    post.is_reel === true ||
+    postFmt === "REEL" ||
+    postFmt === "REELS" ||
+    postFmt === "VIDEO" ||
+    mediaProductType === "REELS" ||
+    mediaType === "VIDEO" ||
+    /video|reel/.test(attachmentType) ||
+    /\/(?:reel|reels|videos)\//.test(urlStr) ||
+    (Array.isArray(post.videoIds) && post.videoIds.length > 0)
+  ) {
+    return "VIDEO_REEL";
+  }
+
+  return "PHOTO_CAROUSEL";
+}
+
+/**
+ * Extracts all canonical anti-duplicate identifiers for a post (raw ID, Facebook numeric post/video suffix,
+ * Instagram shortcode, and clean permalink) so the same post can NEVER be sponsored twice across formats or rules.
+ */
+function extractCanonicalPostKeys(post = {}) {
+  if (!post || typeof post !== "object") return [];
+  const keys = new Set();
+
+  const rawId = String(post.id || post.post_id || post.postId || "").trim();
+  if (rawId) {
+    keys.add(rawId);
+    if (/^\d+_\d+$/.test(rawId)) {
+      const suffix = rawId.split("_")[1];
+      if (suffix && suffix.length >= 8) keys.add(`fbid:${suffix}`);
+    } else if (/^\d{10,}$/.test(rawId)) {
+      keys.add(`numid:${rawId}`);
+    }
+  }
+
+  const rawUrl = String(post.permalink || post.permalink_url || post.post_permalink || post.link || "").trim();
+  if (rawUrl) {
+    const igCode = rawUrl.match(/instagram\.com\/(?:[^\/]+\/)?(?:p|reel|reels)\/([^\/\?#&]+)/i)?.[1];
+    if (igCode) {
+      keys.add(`igcode:${igCode}`);
+    }
+    const fbNum =
+      rawUrl.match(/story_fbid=(\d{8,})/i)?.[1] ||
+      rawUrl.match(/facebook\.com\/(?:[^\/]+\/)?(?:posts|videos|photos|reel|reels)\/(\d{8,})/i)?.[1];
+    if (fbNum) {
+      keys.add(`fbid:${fbNum}`);
+    }
+    const cleanUrl = rawUrl.split("?")[0].split("#")[0].replace(/\/+$/, "").toLowerCase();
+    if (cleanUrl.startsWith("http")) {
+      keys.add(`url:${cleanUrl}`);
+    }
+  }
+
+  return Array.from(keys);
+}
+
 module.exports = {
   detectMetaPlatform,
   isStandardPostFormat,
   normalizeTextForMatch,
   extractMetaPostText,
   findMatchingMetaPost,
-  deduplicateTimelineItems
+  deduplicateTimelineItems,
+  classifyPostFormat,
+  extractCanonicalPostKeys
 };

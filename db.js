@@ -316,6 +316,13 @@ async function setupPostgresSchema() {
     ALTER TABLE pubblie_mappings ADD COLUMN IF NOT EXISTS cta_type VARCHAR(64) DEFAULT 'LEARN_MORE';
     ALTER TABLE automations ADD COLUMN IF NOT EXISTS cta_link TEXT DEFAULT '';
     ALTER TABLE automations ADD COLUMN IF NOT EXISTS cta_type VARCHAR(64) DEFAULT 'LEARN_MORE';
+    ALTER TABLE automations ADD COLUMN IF NOT EXISTS content_routing_mode VARCHAR(32) DEFAULT 'SINGLE';
+    ALTER TABLE automations ADD COLUMN IF NOT EXISTS reel_campaign_id VARCHAR(128) DEFAULT '';
+    ALTER TABLE automations ADD COLUMN IF NOT EXISTS reel_campaign_name VARCHAR(255) DEFAULT '';
+    ALTER TABLE automations ADD COLUMN IF NOT EXISTS reel_adset_id VARCHAR(128) DEFAULT '';
+    ALTER TABLE automations ADD COLUMN IF NOT EXISTS reel_adset_name VARCHAR(255) DEFAULT '';
+    ALTER TABLE automations ADD COLUMN IF NOT EXISTS reel_cta_link TEXT DEFAULT '';
+    ALTER TABLE automations ADD COLUMN IF NOT EXISTS reel_cta_type VARCHAR(64) DEFAULT 'LEARN_MORE';
 
     CREATE TABLE IF NOT EXISTS timeline_decisions (
       post_id VARCHAR(128) PRIMARY KEY,
@@ -459,6 +466,13 @@ function setupSqliteSchema() {
   try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN ad_account_name TEXT DEFAULT '';"); } catch {}
   try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN cta_link TEXT DEFAULT '';"); } catch {}
   try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN cta_type TEXT DEFAULT 'LEARN_MORE';"); } catch {}
+  try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN content_routing_mode TEXT DEFAULT 'SINGLE';"); } catch {}
+  try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN reel_campaign_id TEXT DEFAULT '';"); } catch {}
+  try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN reel_campaign_name TEXT DEFAULT '';"); } catch {}
+  try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN reel_adset_id TEXT DEFAULT '';"); } catch {}
+  try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN reel_adset_name TEXT DEFAULT '';"); } catch {}
+  try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN reel_cta_link TEXT DEFAULT '';"); } catch {}
+  try { sqliteDb.exec("ALTER TABLE automations ADD COLUMN reel_cta_type TEXT DEFAULT 'LEARN_MORE';"); } catch {}
   try { sqliteDb.exec("ALTER TABLE pubblie_mappings ADD COLUMN cta_link TEXT DEFAULT '';"); } catch {}
   try { sqliteDb.exec("ALTER TABLE pubblie_mappings ADD COLUMN cta_type TEXT DEFAULT 'LEARN_MORE';"); } catch {}
   try { sqliteDb.exec("ALTER TABLE processed_posts ADD COLUMN source_name TEXT DEFAULT '';"); } catch {}
@@ -502,6 +516,8 @@ async function getAutomation(id) {
 async function saveAutomation(item) {
   const now = new Date().toISOString();
   const parsedInterval = Number(item.check_interval_hours);
+  const validRoutingModes = ["SINGLE", "SPLIT_BY_FORMAT", "ONLY_PHOTO_CAROUSEL", "ONLY_VIDEO_REEL"];
+  const routingMode = validRoutingModes.includes(item.content_routing_mode) ? item.content_routing_mode : "SINGLE";
   const normalized = {
     ...item,
     enabled: item.enabled ?? true,
@@ -514,6 +530,13 @@ async function saveAutomation(item) {
     exclude_keywords: item.exclude_keywords || "",
     cta_link: item.cta_link || "",
     cta_type: item.cta_type || "LEARN_MORE",
+    content_routing_mode: routingMode,
+    reel_campaign_id: item.reel_campaign_id || "",
+    reel_campaign_name: item.reel_campaign_name || "",
+    reel_adset_id: item.reel_adset_id || "",
+    reel_adset_name: item.reel_adset_name || "",
+    reel_cta_link: item.reel_cta_link || "",
+    reel_cta_type: item.reel_cta_type || "LEARN_MORE",
     created_at: item.created_at || now,
     last_run_status: item.last_run_status || "IDLE",
     last_run_message: item.last_run_message || ""
@@ -526,8 +549,9 @@ async function saveAutomation(item) {
         ad_account_id, ad_account_name, campaign_id, campaign_name, adset_id, adset_name,
         rule_id, rule_name, ad_name_pattern, ad_status, check_interval_hours,
         filter_keywords, exclude_keywords, start_time, adset_full_strategy, adset_clone_source_id, adset_clone_name_pattern,
-        cta_link, cta_type, created_at, last_checked_at, last_run_status, last_run_message
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)
+        cta_link, cta_type, content_routing_mode, reel_campaign_id, reel_campaign_name, reel_adset_id, reel_adset_name, reel_cta_link, reel_cta_type,
+        created_at, last_checked_at, last_run_status, last_run_message
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37)
       ON CONFLICT (id) DO UPDATE SET
         name = EXCLUDED.name,
         enabled = EXCLUDED.enabled,
@@ -553,7 +577,14 @@ async function saveAutomation(item) {
         adset_clone_source_id = EXCLUDED.adset_clone_source_id,
         adset_clone_name_pattern = EXCLUDED.adset_clone_name_pattern,
         cta_link = EXCLUDED.cta_link,
-        cta_type = EXCLUDED.cta_type
+        cta_type = EXCLUDED.cta_type,
+        content_routing_mode = EXCLUDED.content_routing_mode,
+        reel_campaign_id = EXCLUDED.reel_campaign_id,
+        reel_campaign_name = EXCLUDED.reel_campaign_name,
+        reel_adset_id = EXCLUDED.reel_adset_id,
+        reel_adset_name = EXCLUDED.reel_adset_name,
+        reel_cta_link = EXCLUDED.reel_cta_link,
+        reel_cta_type = EXCLUDED.reel_cta_type
     `, [
       normalized.id, normalized.name, normalized.enabled, normalized.platform, normalized.source_id,
       normalized.source_name || "", normalized.page_id || "", normalized.ad_account_id, normalized.ad_account_name || "",
@@ -563,6 +594,8 @@ async function saveAutomation(item) {
       normalized.exclude_keywords,
       normalized.start_time, normalized.adset_full_strategy, normalized.adset_clone_source_id, normalized.adset_clone_name_pattern,
       normalized.cta_link, normalized.cta_type,
+      normalized.content_routing_mode, normalized.reel_campaign_id, normalized.reel_campaign_name,
+      normalized.reel_adset_id, normalized.reel_adset_name, normalized.reel_cta_link, normalized.reel_cta_type,
       normalized.created_at, normalized.last_checked_at || null,
       normalized.last_run_status, normalized.last_run_message
     ]);
@@ -576,8 +609,9 @@ async function saveAutomation(item) {
         ad_account_id, ad_account_name, campaign_id, campaign_name, adset_id, adset_name,
         rule_id, rule_name, ad_name_pattern, ad_status, check_interval_hours,
         filter_keywords, exclude_keywords, start_time, adset_full_strategy, adset_clone_source_id, adset_clone_name_pattern,
-        cta_link, cta_type, created_at, last_checked_at, last_run_status, last_run_message
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        cta_link, cta_type, content_routing_mode, reel_campaign_id, reel_campaign_name, reel_adset_id, reel_adset_name, reel_cta_link, reel_cta_type,
+        created_at, last_checked_at, last_run_status, last_run_message
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET
         name = excluded.name,
         enabled = excluded.enabled,
@@ -603,7 +637,14 @@ async function saveAutomation(item) {
         adset_clone_source_id = excluded.adset_clone_source_id,
         adset_clone_name_pattern = excluded.adset_clone_name_pattern,
         cta_link = excluded.cta_link,
-        cta_type = excluded.cta_type
+        cta_type = excluded.cta_type,
+        content_routing_mode = excluded.content_routing_mode,
+        reel_campaign_id = excluded.reel_campaign_id,
+        reel_campaign_name = excluded.reel_campaign_name,
+        reel_adset_id = excluded.reel_adset_id,
+        reel_adset_name = excluded.reel_adset_name,
+        reel_cta_link = excluded.reel_cta_link,
+        reel_cta_type = excluded.reel_cta_type
     `);
 
     stmt.run(
@@ -615,6 +656,8 @@ async function saveAutomation(item) {
       normalized.exclude_keywords,
       normalized.start_time, normalized.adset_full_strategy, normalized.adset_clone_source_id, normalized.adset_clone_name_pattern,
       normalized.cta_link, normalized.cta_type,
+      normalized.content_routing_mode, normalized.reel_campaign_id, normalized.reel_campaign_name,
+      normalized.reel_adset_id, normalized.reel_adset_name, normalized.reel_cta_link, normalized.reel_cta_type,
       normalized.created_at, normalized.last_checked_at || null,
       normalized.last_run_status, normalized.last_run_message
     );
@@ -716,30 +759,37 @@ async function isPostProcessed(postId, options = {}) {
 }
 
 async function getProcessedPostIds(options = {}) {
+  const { extractCanonicalPostKeys } = require("./postFilter");
   const onlySuccess = Boolean(options?.onlySuccess);
+  let rows = [];
   if (dbType === "postgres") {
     const query = onlySuccess
-      ? "SELECT post_id FROM processed_posts WHERE status = 'SUCCESS'"
-      : "SELECT post_id FROM processed_posts WHERE NOT (status = 'FAILED' AND error_message = 'Invalid parameter')";
+      ? "SELECT post_id, post_permalink FROM processed_posts WHERE status = 'SUCCESS'"
+      : "SELECT post_id, post_permalink FROM processed_posts WHERE NOT (status = 'FAILED' AND error_message = 'Invalid parameter')";
     const res = await pgPool.query(query);
-    return new Set(res.rows.map(r => String(r.post_id)));
-  }
-  if (dbType === "sqlite") {
+    rows = res.rows;
+  } else if (dbType === "sqlite") {
     const query = onlySuccess
-      ? "SELECT post_id FROM processed_posts WHERE status = 'SUCCESS'"
-      : "SELECT post_id FROM processed_posts WHERE NOT (status = 'FAILED' AND error_message = 'Invalid parameter')";
+      ? "SELECT post_id, post_permalink FROM processed_posts WHERE status = 'SUCCESS'"
+      : "SELECT post_id, post_permalink FROM processed_posts WHERE NOT (status = 'FAILED' AND error_message = 'Invalid parameter')";
     const stmt = sqliteDb.prepare(query);
-    return new Set(stmt.all().map(r => String(r.post_id)));
+    rows = stmt.all();
+  } else {
+    rows = jsonState.processed_posts.filter(p => {
+      if (onlySuccess) return p.status === "SUCCESS";
+      if (p.status === "FAILED" && p.error_message === "Invalid parameter") return false;
+      return true;
+    });
   }
-  return new Set(
-    jsonState.processed_posts
-      .filter(p => {
-        if (onlySuccess) return p.status === "SUCCESS";
-        if (p.status === "FAILED" && p.error_message === "Invalid parameter") return false;
-        return true;
-      })
-      .map(p => String(p.post_id))
-  );
+
+  const keySet = new Set();
+  for (const r of rows) {
+    if (r?.post_id) keySet.add(String(r.post_id));
+    for (const ck of extractCanonicalPostKeys({ post_id: r?.post_id, post_permalink: r?.post_permalink })) {
+      keySet.add(ck);
+    }
+  }
+  return keySet;
 }
 
 async function recordProcessedPost(data) {

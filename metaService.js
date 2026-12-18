@@ -177,7 +177,7 @@ class MetaService {
       return preloadedFeeds;
     }
 
-    const { isStandardPostFormat } = require("./postFilter");
+    const { isStandardPostFormat, extractCanonicalPostKeys } = require("./postFilter");
     const now = Date.now();
 
     // 1. Batch-fetch missing page access tokens in 1 HTTP subrequest
@@ -307,7 +307,10 @@ class MetaService {
       } else if (auto.platform === "Facebook" && Array.isArray(entry.fbPosts)) {
         const pageId = entry.pageId || String(auto.source_id);
         const combined = entry.fbPosts.filter(p => isStandardPostFormat(p));
-        const seenSuffixes = new Set(combined.map(p => String(p.id || "").split("_").pop()).filter(Boolean));
+        const seenKeys = new Set();
+        for (const p of combined) {
+          for (const k of extractCanonicalPostKeys(p)) seenKeys.add(k);
+        }
         if (Array.isArray(entry.fbReels)) {
           for (const r of entry.fbReels) {
             const rawId = String(r?.id || "").trim();
@@ -319,13 +322,13 @@ class MetaService {
               id: rawId.includes("_") ? rawId : `${pageId}_${rawId}`,
               message: r.description || "",
               permalink_url: perm,
-              created_time: r.created_time
+              created_time: r.created_time,
+              isReel: true
             };
             if (!isStandardPostFormat(normReel)) continue;
-            const suffix = String(normReel.id).split("_").pop();
-            const alreadyByUrl = perm && combined.some(p => p.permalink_url && p.permalink_url === perm);
-            if ((suffix && seenSuffixes.has(suffix)) || alreadyByUrl) continue;
-            if (suffix) seenSuffixes.add(suffix);
+            const reelKeys = extractCanonicalPostKeys(normReel);
+            if (reelKeys.some(k => seenKeys.has(k))) continue;
+            reelKeys.forEach(k => seenKeys.add(k));
             combined.push(normReel);
           }
         }
@@ -539,13 +542,21 @@ class MetaService {
     if (!adsetId) return [];
     try {
       const payload = await this.graph(`/${adsetId}/ads`, {
-        fields: "id,name,status,effective_status,created_time",
+        fields: "id,name,status,effective_status,created_time,creative{id,object_story_id,effective_object_story_id,source_instagram_media_id}",
         limit: "100"
       });
       return payload.data || [];
-    } catch (err) {
-      console.warn(`[Meta] Errore conteggio ads per adset ${adsetId}:`, err.message);
-      return [];
+    } catch {
+      try {
+        const fallback = await this.graph(`/${adsetId}/ads`, {
+          fields: "id,name,status,effective_status,created_time",
+          limit: "100"
+        });
+        return fallback.data || [];
+      } catch (err) {
+        console.warn(`[Meta] Errore conteggio ads per adset ${adsetId}:`, err.message);
+        return [];
+      }
     }
   }
 
@@ -695,7 +706,7 @@ class MetaService {
   }
 
   async getFacebookPosts(pageId, limit = 25) {
-    const { isStandardPostFormat } = require("./postFilter");
+    const { isStandardPostFormat, extractCanonicalPostKeys } = require("./postFilter");
     const pageAccessToken = this.pageTokenForId(pageId) || await this.dynamicPageTokenForId(pageId) || this.token();
     const edgesToTry = [`/${pageId}/posts`, `/${pageId}/published_posts`];
     const fieldSetsToTry = [
@@ -747,7 +758,8 @@ class MetaService {
               id: rawId.includes("_") ? rawId : `${pageId}_${rawId}`,
               message: r.description || "",
               permalink_url: perm,
-              created_time: r.created_time
+              created_time: r.created_time,
+              isReel: true
             };
           })
           .filter(r => r && isStandardPostFormat(r));
@@ -762,14 +774,14 @@ class MetaService {
     }
 
     const combined = Array.isArray(feedPayload?.data) ? [...feedPayload.data] : [];
-    const seenSuffixes = new Set(
-      combined.map(p => String(p.id || "").split("_").pop()).filter(Boolean)
-    );
+    const seenKeys = new Set();
+    for (const p of combined) {
+      for (const k of extractCanonicalPostKeys(p)) seenKeys.add(k);
+    }
     for (const reel of reelsItems) {
-      const suffix = String(reel.id || "").split("_").pop();
-      const alreadyByUrl = reel.permalink_url && combined.some(p => p.permalink_url && p.permalink_url === reel.permalink_url);
-      if ((suffix && seenSuffixes.has(suffix)) || alreadyByUrl) continue;
-      if (suffix) seenSuffixes.add(suffix);
+      const reelKeys = extractCanonicalPostKeys(reel);
+      if (reelKeys.some(k => seenKeys.has(k))) continue;
+      reelKeys.forEach(k => seenKeys.add(k));
       combined.push(reel);
     }
 

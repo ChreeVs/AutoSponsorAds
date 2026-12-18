@@ -29,11 +29,12 @@ const state = {
   tlStatusFilter: "",
   nextCheckInfo: null,
   countdownTimerId: null,
-  // Guided Profile Wizard state
-  autoWizStep: 1,
+  // Automation Modal state
   autoWizIsEditing: false,
   autoNameManuallyEdited: false,
   autoFilterMode: "ALL",
+  manualCtaExpanded: false,
+  conflictingAuto: null,
   // Guided Pubblie Channel Wizard state
   pmWizStep: 1
 };
@@ -773,7 +774,7 @@ function renderAutomations() {
     if (statusFilter === "ACTIVE" && !a.enabled) return false;
     if (statusFilter === "PAUSED" && a.enabled) return false;
     if (query) {
-      const hay = `${a.name} ${a.source_name} ${a.campaign_name} ${a.adset_name} ${a.filter_keywords || ""}`.toLowerCase();
+      const hay = `${a.name} ${a.source_name} ${a.campaign_name} ${a.adset_name} ${a.reel_campaign_name || ""} ${a.reel_adset_name || ""} ${a.filter_keywords || ""}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     return true;
@@ -785,10 +786,10 @@ function renderAutomations() {
       <div class="empty-box">
         <h3>${isEmptyTotal ? "Nessun profilo configurato" : "Nessun profilo trovato per questo filtro"}</h3>
         <p>${isEmptyTotal
-          ? "Avvia il setup guidato per scegliere una Pagina Facebook o un Profilo Instagram e collegarlo a una campagna Meta Ads."
+          ? "Configura un profilo Instagram o Facebook (o entrambi in 1 click) e smista automaticamente Foto/Caroselli e Video/Reel."
           : "Prova a cambiare filtro o parola cercata."
         }</p>
-        ${isEmptyTotal ? `<button class="btn btn-primary btn-sm" id="emptyBoxStartWizardBtn" type="button">+ Avvia Setup Guidato Profilo</button>` : ""}
+        ${isEmptyTotal ? `<button class="btn btn-primary btn-sm" id="emptyBoxStartWizardBtn" type="button">+ Nuova Automazione Profilo</button>` : ""}
       </div>
     `;
     $("#emptyBoxStartWizardBtn")?.addEventListener("click", () => openAutomationModal(null));
@@ -803,6 +804,56 @@ function renderAutomations() {
       ? "Ogni giorno alle 18:00"
       : (intervalNum < 1 ? `Ogni ${Math.round(intervalNum * 60)} min` : `Ogni ${intervalNum}h`);
     const hasError = auto.last_run_status === "ERROR" && auto.last_run_message;
+    const routingMode = String(auto.content_routing_mode || "SINGLE").toUpperCase();
+
+    let routingBadgeHtml = "";
+    if (routingMode === "SPLIT_BY_FORMAT") {
+      routingBadgeHtml = `<span class="route-pill split" title="Smistamento attivo per tipologia post">SMISTAMENTO FORMATI</span>`;
+    } else if (routingMode === "ONLY_PHOTO_CAROUSEL") {
+      routingBadgeHtml = `<span class="route-pill photo" title="Sponsorizza solo Foto e Caroselli">SOLO FOTO/CAROSELLI</span>`;
+    } else if (routingMode === "ONLY_VIDEO_REEL") {
+      routingBadgeHtml = `<span class="route-pill reel" title="Sponsorizza solo Video e Reel">SOLO VIDEO/REEL</span>`;
+    }
+
+    let routeDisplayHtml = "";
+    if (routingMode === "SPLIT_BY_FORMAT") {
+      const reelCamp = auto.reel_campaign_name || auto.reel_campaign_id || auto.campaign_name || auto.campaign_id;
+      const reelAdset = auto.reel_adset_name || auto.reel_adset_id || "-";
+      routeDisplayHtml = `
+        <div class="route-lines-stack">
+          <div class="route-arrow-box" title="Foto e Caroselli: ${escapeHtml(auto.campaign_name || auto.campaign_id)} -> ${escapeHtml(auto.adset_name || auto.adset_id)}">
+            <span class="route-format-chip photo">FOTO/CAROSELLI</span>
+            <strong>${escapeHtml(auto.campaign_name || auto.campaign_id)}</strong>
+            <span class="arrow-sep">&rarr;</span>
+            <span>${escapeHtml(auto.adset_name || auto.adset_id)}</span>
+          </div>
+          <div class="route-arrow-box" title="Video e Reel: ${escapeHtml(reelCamp)} -> ${escapeHtml(reelAdset)}">
+            <span class="route-format-chip reel">VIDEO/REEL</span>
+            <strong>${escapeHtml(reelCamp)}</strong>
+            <span class="arrow-sep">&rarr;</span>
+            <span>${escapeHtml(reelAdset)}</span>
+          </div>
+        </div>
+      `;
+    } else if (routingMode === "ONLY_PHOTO_CAROUSEL" || routingMode === "ONLY_VIDEO_REEL") {
+      const isOnlyReel = routingMode === "ONLY_VIDEO_REEL";
+      routeDisplayHtml = `
+        <div class="route-arrow-box" title="${escapeHtml(auto.campaign_name || auto.campaign_id)} -> ${escapeHtml(auto.adset_name || auto.adset_id)}">
+          <span class="route-format-chip ${isOnlyReel ? "reel" : "photo"}">${isOnlyReel ? "VIDEO/REEL" : "FOTO/CAROSELLI"}</span>
+          <strong>${escapeHtml(auto.campaign_name || auto.campaign_id)}</strong>
+          <span class="arrow-sep">&rarr;</span>
+          <span>${escapeHtml(auto.adset_name || auto.adset_id)}</span>
+        </div>
+      `;
+    } else {
+      routeDisplayHtml = `
+        <div class="route-arrow-box" title="${escapeHtml(auto.campaign_name || auto.campaign_id)} -> ${escapeHtml(auto.adset_name || auto.adset_id)}">
+          <strong>${escapeHtml(auto.campaign_name || auto.campaign_id)}</strong>
+          <span class="arrow-sep">&rarr;</span>
+          <span>${escapeHtml(auto.adset_name || auto.adset_id)}</span>
+        </div>
+      `;
+    }
 
     return `
       <article class="profile-card ${auto.enabled ? "" : "paused"}" data-id="${escapeHtml(auto.id)}">
@@ -810,6 +861,7 @@ function renderAutomations() {
           <div class="auto-row-badges">
             <span class="platform-tag ${isFb ? "fb" : "ig"}">${isFb ? "FACEBOOK" : "INSTAGRAM"}</span>
             <span class="badge-tag ${auto.enabled ? "" : "muted"}">${auto.enabled ? "ATTIVO" : "IN PAUSA"}</span>
+            ${routingBadgeHtml}
             ${auto.filter_keywords ? `<span class="keyword-badge" title="Filtro attivo">${escapeHtml(auto.filter_keywords)}</span>` : ""}
           </div>
           <h3 class="auto-title" title="${escapeHtml(auto.name)}">${escapeHtml(auto.name)}</h3>
@@ -819,11 +871,7 @@ function renderAutomations() {
         </div>
 
         <div class="profile-col-route">
-          <div class="route-arrow-box" title="${escapeHtml(auto.campaign_name || auto.campaign_id)} -> ${escapeHtml(auto.adset_name || auto.adset_id)}">
-            <strong>${escapeHtml(auto.campaign_name || auto.campaign_id)}</strong>
-            <span class="arrow-sep">&rarr;</span>
-            <span>${escapeHtml(auto.adset_name || auto.adset_id)}</span>
-          </div>
+          ${routeDisplayHtml}
           <div class="profile-meta-sub">
             <span>${escapeHtml(scheduleLabel)}</span>
             <span>&middot;</span>
@@ -842,6 +890,9 @@ function renderAutomations() {
           </label>
           <button class="btn btn-secondary btn-xs js-run-auto" data-id="${escapeHtml(auto.id)}" type="button" title="Controlla subito nuovi post">
             Controlla
+          </button>
+          <button class="btn btn-ghost btn-xs js-preview-auto" data-id="${escapeHtml(auto.id)}" type="button" title="Simula smistamento e verifica anti-duplicati senza creare inserzioni">
+            Simula
           </button>
           <button class="btn btn-ghost btn-xs js-edit-auto" data-id="${escapeHtml(auto.id)}" type="button">
             Modifica
@@ -900,6 +951,16 @@ function renderAutomations() {
     });
   });
 
+  container.querySelectorAll(".js-preview-auto").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const auto = state.automations.find((a) => a.id === btn.dataset.id);
+      openAutomationPreviewModal({
+        automationId: btn.dataset.id,
+        title: auto ? `Simulazione: ${auto.name}` : "Simulazione Automazione"
+      });
+    });
+  });
+
   container.querySelectorAll(".js-edit-auto").forEach((btn) => {
     btn.addEventListener("click", () => {
       const auto = state.automations.find((a) => a.id === btn.dataset.id);
@@ -938,8 +999,41 @@ function renderAutomations() {
 }
 
 // ============================================================================
-// GUIDED WIZARD 1: Aggiungi / Modifica Profilo Meta (3 Passi Guidati)
+// AUTOMAZIONE UNIFICATA: Creazione Semplificata, Smistamento Formati & Simulazione
 // ============================================================================
+function toLocalDatetimeInputValue(dateObj = new Date()) {
+  const d = dateObj instanceof Date && !isNaN(dateObj.getTime()) ? dateObj : new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function isVideoOnlyGoal(goal = "") {
+  const g = String(goal || "").toUpperCase().trim();
+  return g === "THRUPLAY" || g === "TWO_SECOND_CONTINUOUS_VIDEO_VIEWS" || g === "VIDEO_VIEWS";
+}
+
+function formatAdsetGoalTag(goal = "") {
+  const g = String(goal || "").toUpperCase().trim();
+  if (!g) return "";
+  if (isVideoOnlyGoal(g)) return "[SOLO VIDEO / THRUPLAY]";
+  if (g === "POST_ENGAGEMENT" || g === "PAGE_LIKES" || g === "EVENT_RESPONSES") return "[INTERAZIONI POST]";
+  if (g === "REACH" || g === "IMPRESSIONS" || g === "AD_RECALL_LIFT") return "[COPERTURA]";
+  if (g === "LINK_CLICKS" || g === "LANDING_PAGE_VIEWS") return "[TRAFFICO / LINK]";
+  if (g.includes("CONVERSION") || g.includes("LEAD") || g === "CONVERSATIONS") return "[CONVERSIONI / LEAD]";
+  return `[${g}]`;
+}
+
+function formatsOverlapClient(modeA = "SINGLE", modeB = "SINGLE") {
+  const getSet = (m) => {
+    const norm = String(m || "SINGLE").toUpperCase();
+    if (norm === "ONLY_PHOTO_CAROUSEL") return ["PHOTO_CAROUSEL"];
+    if (norm === "ONLY_VIDEO_REEL") return ["VIDEO_REEL"];
+    return ["PHOTO_CAROUSEL", "VIDEO_REEL"];
+  };
+  const setA = getSet(modeA);
+  const setB = getSet(modeB);
+  return setA.some((f) => setB.includes(f));
+}
+
 function showAutoWizardError(msg = "") {
   const box = $("#autoWizardError");
   if (!box) return;
@@ -949,77 +1043,81 @@ function showAutoWizardError(msg = "") {
   } else {
     box.textContent = msg;
     box.hidden = false;
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 }
 
-function setAutoWizardStep(step) {
-  state.autoWizStep = step;
-  showAutoWizardError("");
-
-  $("#autoWizStep1").hidden = step !== 1;
-  $("#autoWizStep2").hidden = step !== 2;
-  $("#autoWizStep3").hidden = step !== 3;
-
-  $$("#autoWizardStepper .wizard-step-tab").forEach((tab) => {
-    const s = Number(tab.dataset.step);
-    tab.classList.toggle("active", s === step);
-    tab.classList.toggle("completed", s < step);
-  });
-
-  $("#autoWizPrevBtn").hidden = step === 1;
-  $("#autoWizNextBtn").hidden = step === 3;
-  $("#saveAutoBtn").hidden = step !== 3;
-
-  if (step === 2) updateAutoCampaignObjectiveHint();
-  if (step === 3) updateAutoWizardSummary();
+function updatePrimaryGoalWarning() {
+  const warnBox = $("#autoPrimaryGoalWarning");
+  if (!warnBox) return;
+  const mode = ($("#autoRoutingMode")?.value || "SINGLE").toUpperCase();
+  const goal = $("#autoAdset")?.selectedOptions?.[0]?.dataset?.goal || "";
+  warnBox.hidden = !(mode !== "ONLY_VIDEO_REEL" && isVideoOnlyGoal(goal));
 }
 
-function validateAutoWizardCurrentStep() {
-  if (state.autoWizStep === 1) {
-    const acc = $("#autoAdAccount")?.value;
-    const src = $("#autoSource")?.value;
-    const name = ($("#autoName")?.value || "").trim();
+function checkDuplicateChannelInModal() {
+  const alertBox = $("#autoDuplicateAlert");
+  const alertText = $("#autoDuplicateAlertText");
+  if (!alertBox || !alertText) return;
 
-    if (!acc) {
-      showAutoWizardError("Seleziona un Account Pubblicitario Meta. Se non ne vedi, collega prima Meta Ads nella scheda Connessioni.");
-      return false;
-    }
-    if (!src) {
-      showAutoWizardError("Seleziona una Pagina Facebook o un Profilo Instagram da monitorare.");
-      return false;
-    }
-    if (!name) {
-      showAutoWizardError("Inserisci un nome identificativo per questo profilo (es. Nome Cliente — Instagram).");
-      $("#autoName")?.focus();
-      return false;
-    }
-    return true;
+  const currentId = $("#autoId")?.value || "";
+  const platform = $("#autoPlatform")?.value || "Instagram";
+  const routingMode = $("#autoRoutingMode")?.value || "SINGLE";
+  const primarySourceId = $("#autoSource")?.value || "";
+  const dualFbSourceId = $("#autoSourceFb")?.value || "";
+
+  const pairsToCheck = [];
+  if (platform === "BOTH") {
+    if (primarySourceId) pairsToCheck.push({ platform: "Instagram", sourceId: primarySourceId });
+    if (dualFbSourceId) pairsToCheck.push({ platform: "Facebook", sourceId: dualFbSourceId });
+  } else if (primarySourceId) {
+    pairsToCheck.push({ platform, sourceId: primarySourceId });
   }
 
-  if (state.autoWizStep === 2) {
-    const camp = $("#autoCampaign")?.value;
-    const adset = $("#autoAdset")?.value;
-    if (!camp) {
-      showAutoWizardError("Seleziona una Campagna Meta Ads di destinazione.");
-      return false;
-    }
-    if (!adset) {
-      showAutoWizardError("Seleziona un Gruppo di Inserzioni (AdSet) in cui pubblicare i post.");
-      return false;
-    }
-
-    const accId = $("#autoAdAccount")?.value;
-    const campObj = (state.campaignsByAccount[accId] || []).find((c) => c.id === camp);
-    const ctaLink = ($("#autoCtaLink")?.value || "").trim();
-    if (campObj && requiresCtaByObjective(campObj.objective) && !ctaLink) {
-      showAutoWizardError("Questa campagna ha obiettivo Traffico/Conversioni: inserisci l'URL Sito Web (CTA) per evitare errori Meta (#1443128).");
-      $("#autoCtaLink")?.focus();
-      return false;
-    }
-    return true;
+  let conflict = null;
+  for (const pair of pairsToCheck) {
+    conflict = state.automations.find((a) => {
+      if (!a.enabled) return false;
+      if (currentId && a.id === currentId) return false;
+      if (String(a.platform || "").toLowerCase() !== pair.platform.toLowerCase()) return false;
+      if (String(a.source_id || "").trim() !== String(pair.sourceId).trim()) return false;
+      return formatsOverlapClient(a.content_routing_mode || "SINGLE", routingMode);
+    });
+    if (conflict) break;
   }
 
-  return true;
+  state.conflictingAuto = conflict || null;
+  if (conflict) {
+    alertText.innerHTML = `<strong>Anti-Duplicati:</strong> esiste gia il profilo attivo <strong>"${escapeHtml(conflict.name)}"</strong> per questo canale. Per non creare inserzioni doppie, modificalo direttamente (es. attivando lo Smistamento per Tipologia) oppure mettilo prima in pausa.`;
+    alertBox.hidden = false;
+  } else {
+    alertText.textContent = "";
+    alertBox.hidden = true;
+  }
+}
+
+function autoMatchDualFbPage() {
+  const platform = $("#autoPlatform")?.value || "Instagram";
+  if (platform !== "BOTH") return;
+
+  const igOpt = $("#autoSource")?.selectedOptions?.[0];
+  const fbSel = $("#autoSourceFb");
+  if (!igOpt || !fbSel || !fbSel.options.length) return;
+
+  const linkedPageId = igOpt.dataset.pageId || "";
+  if (linkedPageId && Array.from(fbSel.options).some((o) => o.value === linkedPageId)) {
+    fbSel.value = linkedPageId;
+    return;
+  }
+
+  const cleanIg = igOpt.textContent.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (cleanIg.length >= 4) {
+    const matched = Array.from(fbSel.options).find((o) => {
+      const cleanFb = o.textContent.toLowerCase().replace(/[^a-z0-9]/g, "");
+      return cleanFb && (cleanFb.includes(cleanIg) || cleanIg.includes(cleanFb));
+    });
+    if (matched) fbSel.value = matched.value;
+  }
 }
 
 function autoSuggestProfileName() {
@@ -1027,7 +1125,11 @@ function autoSuggestProfileName() {
   const platform = $("#autoPlatform")?.value || "Instagram";
   const sourceOpt = $("#autoSource")?.selectedOptions?.[0];
   const sourceLabel = sourceOpt?.value ? sourceOpt.textContent.trim() : "";
-  if (sourceLabel && $("#autoName")) {
+  if (!sourceLabel || !$("#autoName")) return;
+
+  if (platform === "BOTH") {
+    $("#autoName").value = sourceLabel.replace(/\s*\(@[^)]+\)\s*$/, "").trim() || sourceLabel;
+  } else {
     $("#autoName").value = `${sourceLabel} — ${platform}`;
   }
 }
@@ -1038,6 +1140,51 @@ function setAutoPlatformChoice(platform) {
   $$("#autoPlatformCards .choice-card").forEach((card) => {
     card.classList.toggle("active", card.dataset.platform === platform);
   });
+
+  const singleLbl = $("#autoSingleSourceLabel");
+  if (singleLbl) {
+    singleLbl.innerHTML = platform === "Facebook"
+      ? `Pagina Facebook <span class="req">*</span>`
+      : `Profilo Instagram <span class="req">*</span>`;
+  }
+
+  const dualGroup = $("#autoDualFbSourceGroup");
+  if (dualGroup) dualGroup.hidden = platform !== "BOTH";
+}
+
+function setAutoRoutingMode(mode) {
+  const validModes = ["SINGLE", "SPLIT_BY_FORMAT", "ONLY_PHOTO_CAROUSEL", "ONLY_VIDEO_REEL"];
+  const norm = validModes.includes(String(mode || "").toUpperCase())
+    ? String(mode).toUpperCase()
+    : "SINGLE";
+
+  const inp = $("#autoRoutingMode");
+  if (inp) inp.value = norm;
+
+  $$("#autoRoutingModeCards .choice-card").forEach((card) => {
+    card.classList.toggle("active", card.dataset.routing === norm);
+  });
+
+  const primaryTitle = $("#autoPrimaryRouteTitle");
+  if (primaryTitle) {
+    if (norm === "SPLIT_BY_FORMAT") {
+      primaryTitle.textContent = "📷 Destinazione Foto e Caroselli";
+    } else if (norm === "ONLY_PHOTO_CAROUSEL") {
+      primaryTitle.textContent = "📷 Destinazione Foto e Caroselli (Video e Reel saltati)";
+    } else if (norm === "ONLY_VIDEO_REEL") {
+      primaryTitle.textContent = "🎬 Destinazione Video e Reel (Foto e Caroselli saltati)";
+    } else {
+      primaryTitle.textContent = "Destinazione Campagna e Gruppo di Inserzioni (Tutti i formati)";
+    }
+  }
+
+  const reelBox = $("#autoReelRouteBox");
+  if (reelBox) reelBox.hidden = norm !== "SPLIT_BY_FORMAT";
+
+  updatePrimaryGoalWarning();
+  updateAutoCampaignObjectiveHint();
+  checkDuplicateChannelInModal();
+  updateAutoWizardSummary();
 }
 
 function setAutoFilterMode(mode) {
@@ -1052,13 +1199,23 @@ function setAutoFilterMode(mode) {
 function updateAutoCampaignObjectiveHint() {
   const accId = $("#autoAdAccount")?.value || "";
   const campId = $("#autoCampaign")?.value || "";
+  const routingMode = ($("#autoRoutingMode")?.value || "SINGLE").toUpperCase();
+  const reelCampId = $("#autoReelCampaign")?.value || "";
   const campaigns = state.campaignsByAccount[accId] || [];
-  const camp = campaigns.find((c) => c.id === campId);
-  const needsCta = camp ? requiresCtaByObjective(camp.objective) : false;
 
+  const camp = campaigns.find((c) => c.id === campId);
+  const reelCamp = routingMode === "SPLIT_BY_FORMAT" ? campaigns.find((c) => c.id === reelCampId) : null;
+  const needsCta = (camp ? requiresCtaByObjective(camp.objective) : false) ||
+    (reelCamp ? requiresCtaByObjective(reelCamp.objective) : false);
+
+  const hasExistingLink = Boolean(($("#autoCtaLink")?.value || "").trim());
   const box = $("#autoSmartCtaBox");
   const notice = $("#autoObjectiveNotice");
-  if (box) box.classList.toggle("highlight-required", needsCta);
+
+  if (box) {
+    box.classList.toggle("highlight-required", needsCta);
+    box.hidden = !(needsCta || hasExistingLink || state.manualCtaExpanded);
+  }
   if (notice) notice.hidden = !needsCta;
 }
 
@@ -1068,20 +1225,338 @@ function updateAutoWizardSummary() {
 
   const platform = $("#autoPlatform")?.value || "Instagram";
   const sourceText = $("#autoSource")?.selectedOptions?.[0]?.textContent || "-";
+  const fbText = $("#autoSourceFb")?.selectedOptions?.[0]?.textContent || "-";
+  const routingMode = ($("#autoRoutingMode")?.value || "SINGLE").toUpperCase();
+
   const campOpt = $("#autoCampaign")?.selectedOptions?.[0];
   const campText = campOpt?.dataset?.rawName || campOpt?.textContent || "-";
   const adsetOpt = $("#autoAdset")?.selectedOptions?.[0];
   const adsetText = adsetOpt?.dataset?.rawName || adsetOpt?.textContent || "-";
+
+  const reelCampOpt = $("#autoReelCampaign")?.selectedOptions?.[0];
+  const reelCampText = reelCampOpt?.dataset?.rawName || reelCampOpt?.textContent || "-";
+  const reelAdsetOpt = $("#autoReelAdset")?.selectedOptions?.[0];
+  const reelAdsetText = reelAdsetOpt?.dataset?.rawName || reelAdsetOpt?.textContent || "-";
+
   const intervalText = $("#autoInterval")?.selectedOptions?.[0]?.textContent || "Ogni giorno alle ore 18:00";
+  const startVal = $("#autoStartTime")?.value;
+  const startLabel = startVal ? formatDateTime(new Date(startVal).toISOString()) : "Da adesso";
   const kw = state.autoFilterMode === "KEYWORDS" ? ($("#autoKeywords")?.value || "").trim() : "";
 
+  const channelSummary = platform === "BOTH"
+    ? `Instagram (${sourceText}) + Facebook (${fbText})`
+    : `${platform} · ${sourceText}`;
+
+  let routeRowsHtml = "";
+  if (routingMode === "SPLIT_BY_FORMAT") {
+    routeRowsHtml = `
+      <div class="wizard-summary-row"><span>📷 Foto e Caroselli:</span> <strong>${escapeHtml(campText)} &rarr; ${escapeHtml(adsetText)}</strong></div>
+      <div class="wizard-summary-row"><span>🎬 Video e Reel:</span> <strong>${escapeHtml(reelCampText)} &rarr; ${escapeHtml(reelAdsetText)}</strong></div>
+    `;
+  } else if (routingMode === "ONLY_PHOTO_CAROUSEL") {
+    routeRowsHtml = `<div class="wizard-summary-row"><span>📷 Solo Foto/Caroselli:</span> <strong>${escapeHtml(campText)} &rarr; ${escapeHtml(adsetText)} (Reel ignorati)</strong></div>`;
+  } else if (routingMode === "ONLY_VIDEO_REEL") {
+    routeRowsHtml = `<div class="wizard-summary-row"><span>🎬 Solo Video/Reel:</span> <strong>${escapeHtml(campText)} &rarr; ${escapeHtml(adsetText)} (Foto ignorate)</strong></div>`;
+  } else {
+    routeRowsHtml = `<div class="wizard-summary-row"><span>Destinazione Unica:</span> <strong>${escapeHtml(campText)} &rarr; ${escapeHtml(adsetText)}</strong></div>`;
+  }
+
   box.innerHTML = `
-    <div style="font-weight: 800; color: var(--neon); margin-bottom: 4px;">Riepilogo Configurazione</div>
-    <div class="wizard-summary-row"><span>Profilo monitorato:</span> <strong>${escapeHtml(platform)} &middot; ${escapeHtml(sourceText)}</strong></div>
-    <div class="wizard-summary-row"><span>Destinazione Ads:</span> <strong>${escapeHtml(campText)} &rarr; ${escapeHtml(adsetText)}</strong></div>
-    <div class="wizard-summary-row"><span>Contenuti inclusi:</span> <strong>${kw ? `Solo post con: ${escapeHtml(kw)}` : "Tutti i nuovi POST pubblicati"}</strong></div>
-    <div class="wizard-summary-row"><span>Pianificazione:</span> <strong>${escapeHtml(intervalText)} &middot; Non-retroattivo</strong></div>
+    <div style="font-weight: 800; color: var(--neon); margin-bottom: 4px;">Riepilogo Automazione e Anti-Duplicati</div>
+    <div class="wizard-summary-row"><span>Canale monitorato:</span> <strong>${escapeHtml(channelSummary)}</strong></div>
+    ${routeRowsHtml}
+    <div class="wizard-summary-row"><span>Filtro contenuti:</span> <strong>${kw ? `Solo post con: ${escapeHtml(kw)}` : "Tutti i nuovi post (Storie 24h escluse)"}</strong></div>
+    <div class="wizard-summary-row"><span>Anti-duplicati &amp; avvio:</span> <strong>Post usciti dopo ${escapeHtml(startLabel)} &middot; ${escapeHtml(intervalText)}</strong></div>
   `;
+}
+
+function buildAndValidateAutomationPayload({ forPreview = false } = {}) {
+  showAutoWizardError("");
+
+  const id = $("#autoId")?.value || "";
+  const accountId = $("#autoAdAccount")?.value || "";
+  const accountObj = state.allAdAccounts.find((a) => a.id === accountId);
+  const platform = $("#autoPlatform")?.value || "Instagram";
+  const routingMode = ($("#autoRoutingMode")?.value || "SINGLE").toUpperCase();
+  const baseName = ($("#autoName")?.value || "").trim();
+
+  const sourceId = $("#autoSource")?.value || "";
+  const sourceOpt = $("#autoSource")?.selectedOptions?.[0];
+  const sourceName = sourceOpt ? sourceOpt.textContent.trim() : sourceId;
+  const pageId = sourceOpt?.dataset?.pageId || (platform === "Facebook" ? sourceId : "");
+
+  const fbSourceId = $("#autoSourceFb")?.value || "";
+  const fbSourceOpt = $("#autoSourceFb")?.selectedOptions?.[0];
+  const fbSourceName = fbSourceOpt ? fbSourceOpt.textContent.trim() : fbSourceId;
+
+  if (!accountId) {
+    showAutoWizardError("Seleziona un Account Pubblicitario Meta. Se non ne vedi, collega prima Meta Ads nella scheda Connessioni.");
+    return null;
+  }
+  if (!sourceId) {
+    showAutoWizardError("Seleziona il profilo Instagram o la Pagina Facebook da monitorare.");
+    return null;
+  }
+  if (platform === "BOTH" && !fbSourceId) {
+    showAutoWizardError("Seleziona anche la Pagina Facebook abbinata (oppure scegli 'Solo Instagram').");
+    return null;
+  }
+  if (!forPreview && !baseName) {
+    showAutoWizardError("Inserisci un nome identificativo per il profilo.");
+    $("#autoName")?.focus();
+    return null;
+  }
+
+  const campaignId = $("#autoCampaign")?.value || "";
+  const campOpt = $("#autoCampaign")?.selectedOptions?.[0];
+  const campaignName = campOpt?.dataset?.rawName || campOpt?.textContent || campaignId;
+  const adsetId = $("#autoAdset")?.value || "";
+  const adsetOpt = $("#autoAdset")?.selectedOptions?.[0];
+  const adsetName = adsetOpt?.dataset?.rawName || adsetOpt?.textContent || adsetId;
+
+  if (!campaignId || !adsetId) {
+    showAutoWizardError("Seleziona Campagna e Gruppo di Inserzioni (AdSet) di destinazione.");
+    return null;
+  }
+
+  const reelCampaignId = routingMode === "SPLIT_BY_FORMAT" ? ($("#autoReelCampaign")?.value || "") : "";
+  const reelCampOpt = $("#autoReelCampaign")?.selectedOptions?.[0];
+  const reelCampaignName = routingMode === "SPLIT_BY_FORMAT"
+    ? (reelCampOpt?.dataset?.rawName || reelCampOpt?.textContent || reelCampaignId)
+    : "";
+  const reelAdsetId = routingMode === "SPLIT_BY_FORMAT" ? ($("#autoReelAdset")?.value || "") : "";
+  const reelAdsetOpt = $("#autoReelAdset")?.selectedOptions?.[0];
+  const reelAdsetName = routingMode === "SPLIT_BY_FORMAT"
+    ? (reelAdsetOpt?.dataset?.rawName || reelAdsetOpt?.textContent || reelAdsetId)
+    : "";
+
+  if (routingMode === "SPLIT_BY_FORMAT") {
+    if (!reelCampaignId || !reelAdsetId) {
+      showAutoWizardError("Hai scelto 'Smista per Tipologia': seleziona anche Campagna e Gruppo di Inserzioni dedicati a Video e Reel.");
+      return null;
+    }
+    if (reelAdsetId === adsetId) {
+      showAutoWizardError("Per lo Smistamento per Tipologia scegli due Gruppi di Inserzioni diversi (uno per Foto/Caroselli e uno per Video/Reel), oppure usa 'Tutti nello stesso AdSet'.");
+      return null;
+    }
+  }
+
+  const campaigns = state.campaignsByAccount[accountId] || [];
+  const campObj = campaigns.find((c) => c.id === campaignId);
+  const reelCampObj = routingMode === "SPLIT_BY_FORMAT" ? campaigns.find((c) => c.id === reelCampaignId) : null;
+  const ctaLink = ($("#autoCtaLink")?.value || "").trim();
+  const ctaType = $("#autoCtaType")?.value || "LEARN_MORE";
+
+  if (!forPreview && ((campObj && requiresCtaByObjective(campObj.objective)) || (reelCampObj && requiresCtaByObjective(reelCampObj.objective))) && !ctaLink) {
+    state.manualCtaExpanded = true;
+    updateAutoCampaignObjectiveHint();
+    showAutoWizardError("La campagna scelta ha obiettivo Traffico/Conversioni: inserisci l'URL Sito Web (CTA) per evitare errori Meta (#1443128).");
+    $("#autoCtaLink")?.focus();
+    return null;
+  }
+
+  const ruleId = $("#autoRule")?.value || "";
+  const ruleName = ruleId ? ($("#autoRule")?.selectedOptions?.[0]?.textContent || "") : "";
+  const startLocal = $("#autoStartTime")?.value;
+  const startTimeIso = startLocal ? new Date(startLocal).toISOString() : new Date().toISOString();
+  const filterKeywords = state.autoFilterMode === "KEYWORDS" ? ($("#autoKeywords")?.value || "").trim() : "";
+
+  const payload = {
+    name: baseName || `${sourceName} — ${platform === "BOTH" ? "Instagram" : platform}`,
+    platform: platform === "BOTH" ? "Instagram" : platform,
+    source_id: sourceId,
+    source_name: sourceName,
+    page_id: pageId,
+    ad_account_id: accountId,
+    ad_account_name: accountObj?.name || accountId,
+    content_routing_mode: routingMode,
+    campaign_id: campaignId,
+    campaign_name: campaignName,
+    adset_id: adsetId,
+    adset_name: adsetName,
+    reel_campaign_id: reelCampaignId,
+    reel_campaign_name: reelCampaignName,
+    reel_adset_id: reelAdsetId,
+    reel_adset_name: reelAdsetName,
+    reel_cta_link: ctaLink,
+    reel_cta_type: ctaType,
+    rule_id: ruleId || "",
+    rule_name: ruleName,
+    filter_keywords: filterKeywords,
+    exclude_keywords: ($("#autoExcludeKeywords")?.value || "").trim(),
+    ad_name_pattern: ($("#autoNamePattern")?.value || "ADV - {platform} - {type} - {post}").trim(),
+    check_interval_hours: Number($("#autoInterval")?.value || 24),
+    ad_status: $("#autoAdStatus")?.value || "ACTIVE",
+    adset_full_strategy: $("#autoAdsetFullStrategy")?.value || "ROTATE_OLDEST",
+    adset_clone_source_id: $("#autoCloneSourceAdset")?.value || "",
+    adset_clone_name_pattern: ($("#autoCloneNamePattern")?.value || "{adset} - Auto {date}").trim(),
+    cta_link: ctaLink,
+    cta_type: ctaType,
+    start_time: startTimeIso,
+    enabled: Boolean($("#autoEnabled")?.checked)
+  };
+
+  if (!id && !forPreview && platform === "BOTH") {
+    const cleanRoot = baseName
+      .replace(/\s*[—-]\s*(Instagram|Facebook)\s*$/i, "")
+      .trim() || sourceName;
+    payload.channels = [
+      {
+        name: `${cleanRoot} — Instagram`,
+        platform: "Instagram",
+        source_id: sourceId,
+        source_name: sourceName,
+        page_id: pageId || fbSourceId
+      },
+      {
+        name: `${cleanRoot} — Facebook`,
+        platform: "Facebook",
+        source_id: fbSourceId,
+        source_name: fbSourceName,
+        page_id: fbSourceId
+      }
+    ];
+  }
+
+  return { id, platform, payload };
+}
+
+async function cloneAdsetInline({ isReel = false } = {}) {
+  const accountId = $("#autoAdAccount")?.value;
+  const campaignId = isReel ? $("#autoReelCampaign")?.value : $("#autoCampaign")?.value;
+  const adsetSel = isReel ? $("#autoReelAdset") : $("#autoAdset");
+  const adsetId = adsetSel?.value;
+  const adsetOpt = adsetSel?.selectedOptions?.[0];
+
+  if (!accountId || !campaignId || !adsetId) {
+    showAutoWizardError("Seleziona prima un Gruppo di Inserzioni da duplicare.");
+    return;
+  }
+
+  const baseName = (adsetOpt?.dataset?.rawName || adsetOpt?.textContent || "AdSet").trim();
+  const suffix = isReel ? "Reel AutoSponsor" : "Post/Caroselli AutoSponsor";
+  const suggested = `${baseName} - ${suffix}`;
+  const newName = prompt("Nome del nuovo Gruppo di Inserzioni duplicato (verra creato ATTIVO su Meta):", suggested);
+  if (newName === null) return;
+
+  const btn = isReel ? $("#autoCloneReelAdsetInlineBtn") : $("#autoCloneAdsetInlineBtn");
+  const origText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Duplicazione in corso...";
+  }
+
+  try {
+    const res = await api("/api/meta/adsets/clone", {
+      method: "POST",
+      body: JSON.stringify({ accountId, adsetId, newName: newName.trim() })
+    });
+    await fetchAdsetsForCampaign(accountId, campaignId, true);
+    if (isReel) {
+      await onAutoModalReelCampaignChange(accountId, campaignId, res.data?.id);
+    } else {
+      await onAutoModalCampaignChange(accountId, campaignId, res.data?.id);
+    }
+    if ($("#autoCampaign")?.value === $("#autoReelCampaign")?.value) {
+      if (isReel) {
+        await onAutoModalCampaignChange(accountId, campaignId, $("#autoAdset")?.value);
+      } else {
+        await onAutoModalReelCampaignChange(accountId, campaignId, $("#autoReelAdset")?.value);
+      }
+    }
+    showBanner(`Nuovo Gruppo Inserzioni "${res.data?.name}" creato e selezionato!`, "success");
+  } catch (err) {
+    showAutoWizardError(`Impossibile duplicare AdSet: ${err.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+}
+
+async function openAutomationPreviewModal({ automationId = "", draftPayload = null, title = "Anteprima Smistamento e Anti-Duplicati" } = {}) {
+  const modal = $("#previewModal");
+  const titleEl = $("#previewModalTitle");
+  const summaryEl = $("#previewModalSummary");
+  const tbody = $("#previewModalBody");
+  if (!modal || !summaryEl || !tbody) return;
+
+  if (titleEl) titleEl.textContent = title;
+  summaryEl.innerHTML = `<div style="color: var(--text-secondary);">Lettura post recenti e verifica anti-duplicati su DB + AdSet Meta in corso...</div>`;
+  tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color: var(--text-muted); padding: 22px;">Simulazione in corso (nessuna inserzione verra creata)...</td></tr>`;
+  modal.hidden = false;
+
+  try {
+    const res = automationId
+      ? await api(`/api/automations/${encodeURIComponent(automationId)}/preview`, { method: "POST" })
+      : await api("/api/automations/preview", { method: "POST", body: JSON.stringify(draftPayload || {}) });
+
+    const preview = res.preview || {};
+    const items = preview.items || [];
+
+    summaryEl.innerHTML = `
+      <div style="font-weight: 800; color: var(--neon); margin-bottom: 6px;">Esito Simulazione (Zero inserzioni create)</div>
+      <div class="wizard-summary-row"><span>Post standard letti dal canale:</span> <strong>${escapeHtml(preview.postsFetched ?? 0)}</strong></div>
+      <div class="wizard-summary-row"><span>Verrebbero sponsorizzati ora:</span> <strong style="color: var(--neon);">${escapeHtml(preview.wouldSponsorCount ?? 0)}</strong></div>
+      <div class="wizard-summary-row"><span>Bloccati da Anti-Duplicati (DB o gia nell'AdSet Meta):</span> <strong>${escapeHtml(preview.alreadySponsoredCount ?? 0)}</strong></div>
+      <div class="wizard-summary-row"><span>Saltati (usciti prima della data avvio o altro formato):</span> <strong>${escapeHtml(preview.skippedCount ?? 0)}</strong></div>
+    `;
+
+    if (!items.length) {
+      tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color: var(--text-muted); padding: 22px;">Nessun post recente trovato su questo canale (le Storie 24h vengono automaticamente ignorate).</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = items.map((item) => {
+      const isReel = item.postFormat === "VIDEO_REEL";
+      const chipClass = isReel ? "reel" : "photo";
+      const snippet = escapeHtml(item.message || "(Post senza testo)");
+      const linkHtml = item.permalink
+        ? `<a href="${escapeHtml(item.permalink)}" target="_blank" rel="noopener" style="font-size:0.74rem; color: var(--neon); display:inline-block; margin-top:2px;">Apri post &nearr;</a>`
+        : "";
+
+      let outcomeHtml = "";
+      if (item.wouldSponsor) {
+        outcomeHtml = `
+          <span class="status-pill SUCCESS">VERRA SPONSORIZZATO</span>
+          <div style="font-size: 0.77rem; margin-top: 4px; color: var(--text-primary);">
+            <strong>${escapeHtml(item.targetCampaignName || "-")}</strong> &rarr; ${escapeHtml(item.targetAdsetName || "-")}
+          </div>
+        `;
+      } else if (item.decision === "ALREADY_SPONSORED") {
+        outcomeHtml = `
+          <span class="badge-tag muted">ANTI-DUPLICATO</span>
+          <div style="font-size: 0.75rem; margin-top: 4px; color: var(--text-muted);">${escapeHtml(item.reason || "Gia sponsorizzato")}</div>
+        `;
+      } else {
+        outcomeHtml = `
+          <span class="badge-tag muted">SALTATO</span>
+          <div style="font-size: 0.75rem; margin-top: 4px; color: var(--text-muted);">${escapeHtml(item.reason || "Non idoneo")}</div>
+        `;
+      }
+
+      return `
+        <tr>
+          <td style="white-space: nowrap;">${escapeHtml(formatDateTime(item.createdTime))}</td>
+          <td><span class="route-format-chip ${chipClass}">${escapeHtml(item.postFormatLabel || (isReel ? "VIDEO / REEL" : "FOTO / CAROSELLO"))}</span></td>
+          <td style="max-width: 280px;">
+            <div style="font-size: 0.81rem; color: var(--text-primary);">${snippet}</div>
+            ${linkHtml}
+          </td>
+          <td>${outcomeHtml}</td>
+        </tr>
+      `;
+    }).join("");
+  } catch (err) {
+    summaryEl.innerHTML = `<div style="color: var(--danger); font-weight: 700;">Impossibile completare la simulazione: ${escapeHtml(err.message)}</div>`;
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color: var(--text-muted); padding: 18px;">Verifica la connessione Meta Ads e riprova.</td></tr>`;
+  }
+}
+
+function closePreviewModal() {
+  const modal = $("#previewModal");
+  if (modal) modal.hidden = true;
 }
 
 function bindAutomationModal() {
@@ -1089,6 +1564,9 @@ function bindAutomationModal() {
   $("#emptyStateNewBtn")?.addEventListener("click", () => openAutomationModal(null));
   $("#closeAutoModalBtn")?.addEventListener("click", closeAutomationModal);
   $("#cancelAutoModalBtn")?.addEventListener("click", closeAutomationModal);
+
+  $("#closePreviewModalBtn")?.addEventListener("click", closePreviewModal);
+  $("#donePreviewModalBtn")?.addEventListener("click", closePreviewModal);
 
   $$("#autoStatusPills .pill-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1100,31 +1578,18 @@ function bindAutomationModal() {
 
   $("#autoSearchInput")?.addEventListener("input", renderAutomations);
 
-  $("#autoWizNextBtn")?.addEventListener("click", () => {
-    if (!validateAutoWizardCurrentStep()) return;
-    setAutoWizardStep(Math.min(3, state.autoWizStep + 1));
-  });
-
-  $("#autoWizPrevBtn")?.addEventListener("click", () => {
-    setAutoWizardStep(Math.max(1, state.autoWizStep - 1));
-  });
-
-  $$("#autoWizardStepper .wizard-step-tab").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      const targetStep = Number(tab.dataset.step);
-      if (targetStep < state.autoWizStep || state.autoWizIsEditing) {
-        setAutoWizardStep(targetStep);
-      } else if (targetStep === state.autoWizStep + 1 && validateAutoWizardCurrentStep()) {
-        setAutoWizardStep(targetStep);
-      }
-    });
-  });
-
   $$("#autoPlatformCards .choice-card").forEach((card) => {
     card.addEventListener("click", async () => {
       setAutoPlatformChoice(card.dataset.platform);
       await populateAutoModalSources($("#autoAdAccount")?.value);
       autoSuggestProfileName();
+      updateAutoWizardSummary();
+    });
+  });
+
+  $$("#autoRoutingModeCards .choice-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      setAutoRoutingMode(card.dataset.routing);
     });
   });
 
@@ -1142,7 +1607,24 @@ function bindAutomationModal() {
     state.autoNameManuallyEdited = Boolean(($("#autoName")?.value || "").trim());
   });
 
-  $("#autoSource")?.addEventListener("change", () => autoSuggestProfileName());
+  $("#autoSource")?.addEventListener("change", () => {
+    autoMatchDualFbPage();
+    autoSuggestProfileName();
+    checkDuplicateChannelInModal();
+    updateAutoWizardSummary();
+  });
+
+  $("#autoSourceFb")?.addEventListener("change", () => {
+    checkDuplicateChannelInModal();
+    updateAutoWizardSummary();
+  });
+
+  $("#autoEditExistingConflictBtn")?.addEventListener("click", () => {
+    if (state.conflictingAuto) {
+      openAutomationModal(state.conflictingAuto);
+    }
+  });
+
   $("#autoAdAccount")?.addEventListener("change", (e) => onAutoModalAccountChange(e.target.value));
 
   $("#autoCampaign")?.addEventListener("change", (e) => {
@@ -1150,41 +1632,43 @@ function bindAutomationModal() {
     onAutoModalCampaignChange($("#autoAdAccount")?.value, e.target.value);
   });
 
-  $("#autoCloneAdsetInlineBtn")?.addEventListener("click", async () => {
-    const accountId = $("#autoAdAccount")?.value;
-    const campaignId = $("#autoCampaign")?.value;
-    const adsetId = $("#autoAdset")?.value;
-    const adsetOpt = $("#autoAdset")?.selectedOptions?.[0];
+  $("#autoAdset")?.addEventListener("change", () => {
+    updatePrimaryGoalWarning();
+    updateAutoWizardSummary();
+  });
 
-    if (!accountId || !adsetId) {
-      showAutoWizardError("Seleziona prima un Gruppo di Inserzioni da duplicare.");
-      return;
+  $("#autoReelCampaign")?.addEventListener("change", (e) => {
+    updateAutoCampaignObjectiveHint();
+    onAutoModalReelCampaignChange($("#autoAdAccount")?.value, e.target.value);
+  });
+
+  $("#autoReelAdset")?.addEventListener("change", () => {
+    updateAutoWizardSummary();
+  });
+
+  $("#autoCloneAdsetInlineBtn")?.addEventListener("click", () => cloneAdsetInline({ isReel: false }));
+  $("#autoCloneReelAdsetInlineBtn")?.addEventListener("click", () => cloneAdsetInline({ isReel: true }));
+
+  $("#autoStartNowBtn")?.addEventListener("click", () => {
+    if ($("#autoStartTime")) {
+      $("#autoStartTime").value = toLocalDatetimeInputValue(new Date());
+      updateAutoWizardSummary();
     }
+  });
 
-    const baseName = (adsetOpt?.dataset?.rawName || adsetOpt?.textContent || "AdSet").replace(/\s*\([A-Z_]+\)\s*$/, "");
-    const suggested = `${baseName} - AutoSponsor`;
-    const newName = prompt("Nome del nuovo Gruppo di Inserzioni duplicato (verra creato ATTIVO su Meta):", suggested);
-    if (newName === null) return;
-
-    const btn = $("#autoCloneAdsetInlineBtn");
-    const origText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "Duplicazione in corso...";
-
-    try {
-      const res = await api("/api/meta/adsets/clone", {
-        method: "POST",
-        body: JSON.stringify({ accountId, adsetId, newName: newName.trim() })
-      });
-      await fetchAdsetsForCampaign(accountId, campaignId, true);
-      await onAutoModalCampaignChange(accountId, campaignId, res.data?.id);
-      showBanner(`Nuovo Gruppo Inserzioni "${res.data?.name}" creato e selezionato!`, "success");
-    } catch (err) {
-      showAutoWizardError(`Impossibile duplicare AdSet: ${err.message}`);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = origText;
+  $("#autoStartTodayBtn")?.addEventListener("click", () => {
+    if ($("#autoStartTime")) {
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      $("#autoStartTime").value = toLocalDatetimeInputValue(todayStart);
+      updateAutoWizardSummary();
     }
+  });
+
+  $("#autoToggleCtaManualBtn")?.addEventListener("click", () => {
+    state.manualCtaExpanded = !state.manualCtaExpanded;
+    updateAutoCampaignObjectiveHint();
+    if (state.manualCtaExpanded) $("#autoCtaLink")?.focus();
   });
 
   $("#autoAdsetFullStrategy")?.addEventListener("change", (e) => {
@@ -1193,9 +1677,19 @@ function bindAutomationModal() {
     if (row) row.hidden = !(val === "CLONE_EXISTING_ADSET" || val === "CREATE_NEW_ADSET");
   });
 
-  ["#autoKeywords", "#autoInterval", "#autoAdStatus"].forEach((sel) => {
+  ["#autoKeywords", "#autoInterval", "#autoAdStatus", "#autoStartTime"].forEach((sel) => {
     $(sel)?.addEventListener("input", updateAutoWizardSummary);
     $(sel)?.addEventListener("change", updateAutoWizardSummary);
+  });
+
+  $("#autoPreviewDraftBtn")?.addEventListener("click", async () => {
+    const built = buildAndValidateAutomationPayload({ forPreview: true });
+    if (!built) return;
+    const labelSuffix = built.platform === "BOTH" ? " (Anteprima Canale Instagram)" : "";
+    await openAutomationPreviewModal({
+      draftPayload: built.payload,
+      title: `Simulazione: ${built.payload.name}${labelSuffix}`
+    });
   });
 
   $("#globalRunBtn")?.addEventListener("click", async () => {
@@ -1225,12 +1719,8 @@ function bindAutomationModal() {
 
   $("#automationForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (state.autoWizStep < 3) {
-      if (validateAutoWizardCurrentStep()) {
-        setAutoWizardStep(state.autoWizStep + 1);
-      }
-      return;
-    }
+    const built = buildAndValidateAutomationPayload({ forPreview: false });
+    if (!built) return;
 
     const saveBtn = $("#saveAutoBtn");
     const spinner = $("#saveAutoSpinner");
@@ -1238,68 +1728,26 @@ function bindAutomationModal() {
     if (spinner) spinner.hidden = false;
 
     try {
-      const id = $("#autoId")?.value || "";
-      const accountId = $("#autoAdAccount")?.value || "";
-      const accountObj = state.allAdAccounts.find((a) => a.id === accountId);
-      const platform = $("#autoPlatform")?.value || "Instagram";
-      const sourceId = $("#autoSource")?.value || "";
-      const sourceOpt = $("#autoSource")?.selectedOptions?.[0];
-      const sourceName = sourceOpt ? sourceOpt.textContent : sourceId;
-      const pageId = sourceOpt?.dataset?.pageId || (platform === "Facebook" ? sourceId : "");
-
-      const campaignId = $("#autoCampaign")?.value || "";
-      const campOpt = $("#autoCampaign")?.selectedOptions?.[0];
-      const campaignName = campOpt?.dataset?.rawName || campOpt?.textContent || campaignId;
-      const adsetId = $("#autoAdset")?.value || "";
-      const adsetOpt = $("#autoAdset")?.selectedOptions?.[0];
-      const adsetName = adsetOpt?.dataset?.rawName || adsetOpt?.textContent || adsetId;
-      const ruleId = $("#autoRule")?.value || "";
-      const ruleName = ruleId ? ($("#autoRule")?.selectedOptions?.[0]?.textContent || "") : "";
-
-      const startLocal = $("#autoStartTime")?.value;
-      const startTimeIso = startLocal ? new Date(startLocal).toISOString() : new Date().toISOString();
-      const filterKeywords = state.autoFilterMode === "KEYWORDS" ? ($("#autoKeywords")?.value || "").trim() : "";
-
-      const payload = {
-        name: ($("#autoName")?.value || "").trim(),
-        platform,
-        source_id: sourceId,
-        source_name: sourceName,
-        page_id: pageId,
-        ad_account_id: accountId,
-        ad_account_name: accountObj?.name || accountId,
-        campaign_id: campaignId,
-        campaign_name: campaignName,
-        adset_id: adsetId,
-        adset_name: adsetName,
-        rule_id: ruleId || "",
-        rule_name: ruleName,
-        filter_keywords: filterKeywords,
-        exclude_keywords: ($("#autoExcludeKeywords")?.value || "").trim(),
-        ad_name_pattern: ($("#autoNamePattern")?.value || "ADV - {platform} - {post}").trim(),
-        check_interval_hours: Number($("#autoInterval")?.value || 24),
-        ad_status: $("#autoAdStatus")?.value || "ACTIVE",
-        adset_full_strategy: $("#autoAdsetFullStrategy")?.value || "ROTATE_OLDEST",
-        adset_clone_source_id: $("#autoCloneSourceAdset")?.value || "",
-        adset_clone_name_pattern: ($("#autoCloneNamePattern")?.value || "{adset} - Auto {date}").trim(),
-        cta_link: ($("#autoCtaLink")?.value || "").trim(),
-        cta_type: $("#autoCtaType")?.value || "LEARN_MORE",
-        start_time: startTimeIso,
-        enabled: Boolean($("#autoEnabled")?.checked)
-      };
+      const { id, platform, payload } = built;
 
       if (id) {
         await api(`/api/automations/${encodeURIComponent(id)}`, {
           method: "PUT",
           body: JSON.stringify(payload)
         });
-        showBanner("Profilo aggiornato con successo!", "success");
+        showBanner("Automazione aggiornata con successo!", "success");
       } else {
-        await api("/api/automations", {
+        const res = await api("/api/automations", {
           method: "POST",
           body: JSON.stringify(payload)
         });
-        showBanner("Nuovo profilo configurato e attivo!", "success");
+        const count = Array.isArray(res.createdList) ? res.createdList.length : 1;
+        showBanner(
+          platform === "BOTH" && count > 1
+            ? "Profili Instagram e Facebook creati e attivati con controllo anti-duplicati!"
+            : "Nuova automazione configurata e attiva!",
+          "success"
+        );
       }
 
       closeAutomationModal();
@@ -1322,13 +1770,22 @@ async function openAutomationModal(auto = null) {
 
   state.autoWizIsEditing = Boolean(auto);
   state.autoNameManuallyEdited = Boolean(auto?.name);
+  state.manualCtaExpanded = Boolean((auto?.cta_link || "").trim());
+  state.conflictingAuto = null;
+  showAutoWizardError("");
 
-  $("#modalTitle").textContent = auto ? `Modifica Profilo: ${auto.name}` : "Aggiungi Nuovo Profilo (Guidato)";
-  $("#saveAutoBtnLabel").textContent = auto ? "Salva Modifiche" : "Salva e Attiva Profilo";
+  const bothCard = $("#autoBothPlatformCard");
+  if (bothCard) bothCard.hidden = Boolean(auto);
+
+  $("#modalTitle").textContent = auto ? `Modifica Automazione: ${auto.name}` : "Nuova Automazione Profilo";
+  $("#saveAutoBtnLabel").textContent = auto ? "Salva Modifiche" : "Salva e Attiva Automazione";
 
   $("#autoId").value = auto?.id || "";
   $("#autoName").value = auto?.name || "";
   setAutoPlatformChoice(auto?.platform || "Instagram");
+
+  const defaultRouting = auto ? (auto.content_routing_mode || "SINGLE") : "SPLIT_BY_FORMAT";
+  setAutoRoutingMode(defaultRouting);
 
   const existingKw = (auto?.filter_keywords || "").trim();
   $("#autoKeywords").value = existingKw;
@@ -1337,7 +1794,7 @@ async function openAutomationModal(auto = null) {
   $("#autoExcludeKeywords").value = auto?.exclude_keywords || "";
   $("#autoInterval").value = String(auto?.check_interval_hours || 24);
   $("#autoAdStatus").value = auto?.ad_status || "ACTIVE";
-  $("#autoNamePattern").value = auto?.ad_name_pattern || "ADV - {platform} - {post}";
+  $("#autoNamePattern").value = auto?.ad_name_pattern || "ADV - {platform} - {type} - {post}";
   $("#autoAdsetFullStrategy").value = auto?.adset_full_strategy || "ROTATE_OLDEST";
   $("#autoCloneNamePattern").value = auto?.adset_clone_name_pattern || "{adset} - Auto {date}";
   $("#autoCtaLink").value = auto?.cta_link || "";
@@ -1351,17 +1808,17 @@ async function openAutomationModal(auto = null) {
   }
 
   const dt = auto?.start_time ? new Date(auto.start_time) : new Date();
-  const localIso = new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  $("#autoStartTime").value = localIso;
+  $("#autoStartTime").value = toLocalDatetimeInputValue(dt);
 
   const targetAcc = auto?.ad_account_id || state.adAccounts[0]?.id || "";
   if ($("#autoAdAccount")) $("#autoAdAccount").value = targetAcc;
 
   modal.hidden = false;
-  setAutoWizardStep(1);
 
   await onAutoModalAccountChange(targetAcc, auto);
   if (!auto) autoSuggestProfileName();
+  checkDuplicateChannelInModal();
+  updateAutoWizardSummary();
 }
 
 function closeAutomationModal() {
@@ -1373,65 +1830,110 @@ async function onAutoModalAccountChange(accountId, presetAuto = null) {
   if (!accountId) return;
   await Promise.all([
     populateAutoModalSources(accountId, presetAuto?.source_id),
-    populateAutoModalCampaigns(accountId, presetAuto?.campaign_id, presetAuto?.adset_id, presetAuto?.adset_clone_source_id),
+    populateAutoModalCampaigns(accountId, presetAuto),
     populateAutoModalRules(accountId, presetAuto?.rule_id)
   ]);
   if (!presetAuto) autoSuggestProfileName();
+  checkDuplicateChannelInModal();
+  updateAutoWizardSummary();
 }
 
 async function populateAutoModalSources(accountId, selectedSourceId = null) {
   const sel = $("#autoSource");
+  const fbSel = $("#autoSourceFb");
   if (!sel) return;
   sel.innerHTML = `<option value="">Caricamento profili...</option>`;
+  if (fbSel) fbSel.innerHTML = `<option value="">Caricamento pagine...</option>`;
 
   try {
     const sources = await fetchSourcesForAccount(accountId);
     const platform = $("#autoPlatform")?.value || "Instagram";
-    const list = platform === "Facebook" ? (sources.facebookPages || []) : (sources.instagramAccounts || []);
+    const igList = sources.instagramAccounts || [];
+    const fbList = sources.facebookPages || [];
+    const primaryList = platform === "Facebook" ? fbList : igList;
 
-    if (!list.length) {
-      sel.innerHTML = `<option value="">Nessun profilo ${platform} trovato su questo account</option>`;
-      return;
+    if (!primaryList.length) {
+      const label = platform === "Facebook" ? "Pagina Facebook" : "Profilo Instagram";
+      sel.innerHTML = `<option value="">Nessun ${label} trovato su questo account</option>`;
+    } else {
+      sel.innerHTML = primaryList.map((s) =>
+        `<option value="${escapeHtml(s.id)}" data-page-id="${escapeHtml(s.pageId || "")}">${escapeHtml(s.label || s.name || s.id)}</option>`
+      ).join("");
+
+      if (selectedSourceId && primaryList.some((s) => s.id === selectedSourceId)) {
+        sel.value = selectedSourceId;
+      }
     }
 
-    sel.innerHTML = list.map((s) =>
-      `<option value="${escapeHtml(s.id)}" data-page-id="${escapeHtml(s.pageId || "")}">${escapeHtml(s.label || s.name || s.id)}</option>`
-    ).join("");
-
-    if (selectedSourceId && list.some((s) => s.id === selectedSourceId)) {
-      sel.value = selectedSourceId;
+    if (fbSel) {
+      if (!fbList.length) {
+        fbSel.innerHTML = `<option value="">Nessuna Pagina Facebook trovata</option>`;
+      } else {
+        fbSel.innerHTML = fbList.map((s) =>
+          `<option value="${escapeHtml(s.id)}">${escapeHtml(s.label || s.name || s.id)}</option>`
+        ).join("");
+      }
     }
+
+    autoMatchDualFbPage();
+    checkDuplicateChannelInModal();
   } catch {
     sel.innerHTML = `<option value="">Errore lettura profili Meta</option>`;
+    if (fbSel) fbSel.innerHTML = `<option value="">Errore lettura pagine</option>`;
   }
 }
 
-async function populateAutoModalCampaigns(accountId, selectedCampaignId = null, selectedAdsetId = null, selectedCloneId = null) {
+async function populateAutoModalCampaigns(accountId, presetAuto = null) {
   const campSel = $("#autoCampaign");
+  const reelCampSel = $("#autoReelCampaign");
   if (!campSel) return;
   campSel.innerHTML = `<option value="">Caricamento campagne...</option>`;
+  if (reelCampSel) reelCampSel.innerHTML = `<option value="">Caricamento campagne...</option>`;
 
   try {
     const campaigns = await fetchCampaignsForAccount(accountId);
     if (!campaigns.length) {
       campSel.innerHTML = `<option value="">Nessuna campagna trovata</option>`;
-      $("#autoAdset").innerHTML = `<option value="">Nessun gruppo inserzioni</option>`;
+      if ($("#autoAdset")) $("#autoAdset").innerHTML = `<option value="">Nessun gruppo inserzioni</option>`;
+      if (reelCampSel) reelCampSel.innerHTML = `<option value="">Nessuna campagna trovata</option>`;
+      if ($("#autoReelAdset")) $("#autoReelAdset").innerHTML = `<option value="">Nessun gruppo inserzioni</option>`;
       return;
     }
 
-    campSel.innerHTML = campaigns.map((c) =>
+    const optionsHtml = campaigns.map((c) =>
       `<option value="${escapeHtml(c.id)}" data-raw-name="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${escapeHtml(c.status)})</option>`
     ).join("");
 
+    campSel.innerHTML = optionsHtml;
+    if (reelCampSel) reelCampSel.innerHTML = optionsHtml;
+
+    const selectedCampaignId = presetAuto?.campaign_id || null;
+    const preferredPrimary = campaigns.find((c) => c.status === "ACTIVE" && !/video|reel/i.test(`${c.name} ${c.objective || ""}`))
+      || campaigns.find((c) => c.status === "ACTIVE")
+      || campaigns[0];
+
     const targetCamp = (selectedCampaignId && campaigns.some((c) => c.id === selectedCampaignId))
       ? selectedCampaignId
-      : campaigns[0].id;
+      : preferredPrimary.id;
     campSel.value = targetCamp;
 
+    const selectedReelCampaignId = presetAuto?.reel_campaign_id || null;
+    const preferredReelCamp = campaigns.find((c) => c.status === "ACTIVE" && /reel|video/i.test(`${c.name} ${c.objective || ""}`))
+      || campaigns.find((c) => /reel|video/i.test(`${c.name} ${c.objective || ""}`));
+    const targetReelCamp = (selectedReelCampaignId && campaigns.some((c) => c.id === selectedReelCampaignId))
+      ? selectedReelCampaignId
+      : (preferredReelCamp ? preferredReelCamp.id : targetCamp);
+
+    if (reelCampSel) reelCampSel.value = targetReelCamp;
+
     updateAutoCampaignObjectiveHint();
-    await onAutoModalCampaignChange(accountId, targetCamp, selectedAdsetId, selectedCloneId);
+    await onAutoModalCampaignChange(accountId, targetCamp, presetAuto?.adset_id, presetAuto?.adset_clone_source_id);
+    if (reelCampSel) {
+      await onAutoModalReelCampaignChange(accountId, targetReelCamp, presetAuto?.reel_adset_id);
+    }
   } catch {
     campSel.innerHTML = `<option value="">Errore lettura campagne</option>`;
+    if (reelCampSel) reelCampSel.innerHTML = `<option value="">Errore lettura campagne</option>`;
   }
 }
 
@@ -1445,15 +1947,23 @@ async function onAutoModalCampaignChange(accountId, campaignId, selectedAdsetId 
     const adsets = await fetchAdsetsForCampaign(accountId, campaignId);
     if (!adsets.length) {
       adsetSel.innerHTML = `<option value="">Nessun gruppo inserzioni in questa campagna</option>`;
+      updatePrimaryGoalWarning();
+      updateAutoWizardSummary();
       return;
     }
 
-    adsetSel.innerHTML = adsets.map((a) =>
-      `<option value="${escapeHtml(a.id)}" data-raw-name="${escapeHtml(a.name)}">${escapeHtml(a.name)} (${escapeHtml(a.status)})</option>`
-    ).join("");
+    adsetSel.innerHTML = adsets.map((a) => {
+      const goalTag = formatAdsetGoalTag(a.optimization_goal);
+      return `<option value="${escapeHtml(a.id)}" data-raw-name="${escapeHtml(a.name)}" data-goal="${escapeHtml(a.optimization_goal || "")}">${escapeHtml(a.name)} ${goalTag ? `${escapeHtml(goalTag)} ` : ""}(${escapeHtml(a.status)})</option>`;
+    }).join("");
 
+    const mode = ($("#autoRoutingMode")?.value || "SINGLE").toUpperCase();
     if (selectedAdsetId && adsets.some((a) => a.id === selectedAdsetId)) {
       adsetSel.value = selectedAdsetId;
+    } else if (mode !== "ONLY_VIDEO_REEL") {
+      const nonVideoAdset = adsets.find((a) => a.status === "ACTIVE" && !isVideoOnlyGoal(a.optimization_goal) && !/\breel\b/i.test(a.name))
+        || adsets.find((a) => !isVideoOnlyGoal(a.optimization_goal));
+      if (nonVideoAdset) adsetSel.value = nonVideoAdset.id;
     }
 
     if (cloneSel) {
@@ -1461,8 +1971,46 @@ async function onAutoModalCampaignChange(accountId, campaignId, selectedAdsetId 
         adsets.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join("");
       if (selectedCloneId) cloneSel.value = selectedCloneId;
     }
+
+    updatePrimaryGoalWarning();
+    updateAutoWizardSummary();
   } catch {
     adsetSel.innerHTML = `<option value="">Errore caricamento AdSet</option>`;
+  }
+}
+
+async function onAutoModalReelCampaignChange(accountId, campaignId, selectedReelAdsetId = null) {
+  const reelAdsetSel = $("#autoReelAdset");
+  if (!reelAdsetSel) return;
+  reelAdsetSel.innerHTML = `<option value="">Caricamento gruppi inserzioni Reel...</option>`;
+
+  try {
+    const adsets = await fetchAdsetsForCampaign(accountId, campaignId);
+    if (!adsets.length) {
+      reelAdsetSel.innerHTML = `<option value="">Nessun gruppo inserzioni in questa campagna</option>`;
+      updateAutoWizardSummary();
+      return;
+    }
+
+    reelAdsetSel.innerHTML = adsets.map((a) => {
+      const goalTag = formatAdsetGoalTag(a.optimization_goal);
+      return `<option value="${escapeHtml(a.id)}" data-raw-name="${escapeHtml(a.name)}" data-goal="${escapeHtml(a.optimization_goal || "")}">${escapeHtml(a.name)} ${goalTag ? `${escapeHtml(goalTag)} ` : ""}(${escapeHtml(a.status)})</option>`;
+    }).join("");
+
+    if (selectedReelAdsetId && adsets.some((a) => a.id === selectedReelAdsetId)) {
+      reelAdsetSel.value = selectedReelAdsetId;
+    } else {
+      const primaryAdsetId = $("#autoAdset")?.value || "";
+      const preferredReel = adsets.find((a) => a.id !== primaryAdsetId && (isVideoOnlyGoal(a.optimization_goal) || /reel|video/i.test(a.name)))
+        || adsets.find((a) => isVideoOnlyGoal(a.optimization_goal) || /reel|video/i.test(a.name))
+        || adsets.find((a) => a.id !== primaryAdsetId)
+        || adsets[0];
+      if (preferredReel) reelAdsetSel.value = preferredReel.id;
+    }
+
+    updateAutoWizardSummary();
+  } catch {
+    reelAdsetSel.innerHTML = `<option value="">Errore caricamento AdSet Reel</option>`;
   }
 }
 
